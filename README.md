@@ -7,11 +7,11 @@
 
 Automatic daily backups of your AI coding assistant memories, configs, and instruction files to a private GitHub repo.
 
-Supports **Claude Code**, **OpenAI Codex**, **Gemini CLI**, **Cursor**, and any custom AI tool you add.
+Supports **Claude Code**, **OpenAI Codex**, **Gemini CLI**, **Cursor**, **LM Studio (Bionic)**, and any custom AI tool you add.
 
 ## Features
 
-- **Multi-tool**: backs up multiple AI harnesses simultaneously (Claude, Codex, Gemini, Cursor, Windsurf, or anything with a local config directory)
+- **Multi-tool**: backs up multiple AI harnesses simultaneously (Claude, Codex, Gemini, Cursor, LM Studio, or anything with a local config directory)
 - **Auto-setup**: interactive `setup.sh` detects installed AI tools, creates a private GitHub backup repo, and configures everything
 - **Configurable allow list**: per-source `include` patterns in `config.json` control exactly which files get backed up. Sane defaults for the top AI tools out of the box.
 - **Daily scheduled sync**: macOS LaunchAgent runs at your chosen hour. Each commit shows which sources changed: `sync(claude,codex): 2026-08-24 15:00:00`
@@ -30,6 +30,7 @@ AI coding assistants store persistent memories, custom agents, instruction files
 | OpenAI Codex | `~/.codex` | `AGENTS.md`, `AGENTS.override.md`, `config.toml`, `*.config.toml`, `memories/**` |
 | Gemini CLI | `~/.gemini` | `GEMINI.md`, `settings.json`, `commands/**`, `extensions/**` |
 | Cursor | `~/.cursor` | `rules/**` (`.mdc` files), `mcp.json`, `permissions.json` |
+| LM Studio (Bionic) | `~/.lmstudio` | `apps/bionic/settings.json`, `apps/bionic/projects/*/project.json`, `apps/bionic/.internal/skills/**`, `config-presets/**` |
 
 Setup auto-detects which tools are installed and enables them. All include lists are fully configurable.
 

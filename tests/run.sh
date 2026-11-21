@@ -101,6 +101,13 @@ FILTER=$(run_filter '["agents/**", "agents/special.md"]')
 AGENT_DIR_COUNT=$(echo "$FILTER" | grep -cx '+ /agents/' || true)
 assert_eq "no duplicate parent rules" "1" "$AGENT_DIR_COUNT"
 
+# Deeply nested includes (LM Studio / Bionic source)
+FILTER=$(run_filter '["apps/bionic/settings.json", "apps/bionic/.internal/skills/**"]')
+assert_contains "lmstudio: parent apps/" "+ /apps/" "$FILTER"
+assert_contains "lmstudio: parent apps/bionic/" "+ /apps/bionic/" "$FILTER"
+assert_contains "lmstudio: settings leaf" "+ /apps/bionic/settings.json" "$FILTER"
+assert_contains "lmstudio: skills leaf" "+ /apps/bionic/.internal/skills/**" "$FILTER"
+
 echo ""
 
 # ============================================================

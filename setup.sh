@@ -68,17 +68,20 @@ CLAUDE_ENABLED=false
 CODEX_ENABLED=false
 GEMINI_ENABLED=false
 CURSOR_ENABLED=false
+LMSTUDIO_ENABLED=false
 
 [ -d "$HOME/.claude" ] && CLAUDE_ENABLED=true
 [ -d "$HOME/.codex" ]  && CODEX_ENABLED=true
 [ -d "$HOME/.gemini" ] && GEMINI_ENABLED=true
 [ -d "$HOME/.cursor" ] && CURSOR_ENABLED=true
+[ -d "$HOME/.lmstudio/apps/bionic" ] && LMSTUDIO_ENABLED=true
 
 echo ""
 printf "  %s Claude Code  (~/.claude)\n" "$([ "$CLAUDE_ENABLED" = true ] && echo '[x]' || echo '[ ]')"
 printf "  %s OpenAI Codex (~/.codex)\n"  "$([ "$CODEX_ENABLED"  = true ] && echo '[x]' || echo '[ ]')"
 printf "  %s Gemini CLI   (~/.gemini)\n" "$([ "$GEMINI_ENABLED" = true ] && echo '[x]' || echo '[ ]')"
 printf "  %s Cursor       (~/.cursor)\n" "$([ "$CURSOR_ENABLED" = true ] && echo '[x]' || echo '[ ]')"
+printf "  %s LM Studio    (~/.lmstudio)\n" "$([ "$LMSTUDIO_ENABLED" = true ] && echo '[x]' || echo '[ ]')"
 echo ""
 
 # --- Schedule ---
@@ -138,6 +141,16 @@ cat > "$CONFIG" <<CONF
         "rules/**",
         "mcp.json",
         "permissions.json"
+      ]
+    },
+    "lmstudio": {
+      "enabled": $LMSTUDIO_ENABLED,
+      "source_dir": "~/.lmstudio",
+      "include": [
+        "apps/bionic/settings.json",
+        "apps/bionic/projects/*/project.json",
+        "apps/bionic/.internal/skills/**",
+        "config-presets/**"
       ]
     }
   }

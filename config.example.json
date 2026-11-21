@@ -50,6 +50,16 @@
         "mcp.json",
         "permissions.json"
       ]
+    },
+    "lmstudio": {
+      "enabled": false,
+      "source_dir": "~/.lmstudio",
+      "include": [
+        "apps/bionic/settings.json",
+        "apps/bionic/projects/*/project.json",
+        "apps/bionic/.internal/skills/**",
+        "config-presets/**"
+      ]
     }
   }
 }
