@@ -41,7 +41,16 @@ else
   echo "Created."
 fi
 
-GH_PROTOCOL=$(gh config get git_protocol 2>/dev/null || echo "https")
+GH_PROTOCOL=$(gh config get git_protocol 2>/dev/null || true)
+# gh does not always persist git_protocol, and the daily LaunchAgent has no TTY
+# to answer an HTTPS credential prompt. Fall back to SSH when a key exists.
+if [ -z "$GH_PROTOCOL" ]; then
+  if compgen -G "$HOME/.ssh/id_*" >/dev/null; then
+    GH_PROTOCOL=ssh
+  else
+    GH_PROTOCOL=https
+  fi
+fi
 if [ "$GH_PROTOCOL" = "ssh" ]; then
   REPO_URL="git@github.com:${FULL_REPO}.git"
 else
@@ -257,19 +266,38 @@ else
 fi
 echo "Remote origin: $REPO_URL"
 
-# --- Initial push ---
+# --- Reconcile with the remote, then run the first backup ---
 echo ""
 git -C "$SCRIPT_DIR" config --local user.email "$GIT_EMAIL"
 git -C "$SCRIPT_DIR" config --local user.name "$GIT_NAME"
-git -C "$SCRIPT_DIR" add -A
 
-if git -C "$SCRIPT_DIR" diff --cached --quiet 2>/dev/null; then
-  echo "No changes to commit."
-else
-  git -C "$SCRIPT_DIR" commit -m "setup: configure AI Syncing"
+# Track the backup repo, not the template repo this was cloned from.
+git -C "$SCRIPT_DIR" fetch --quiet origin main 2>/dev/null || true
+
+if git -C "$SCRIPT_DIR" rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+  git -C "$SCRIPT_DIR" branch --set-upstream-to=origin/main main >/dev/null 2>&1 || true
+
+  # A repo created in the GitHub UI has its own initial commit, so the histories
+  # are unrelated and a plain push can never fast-forward. Merge it, keeping
+  # local content on conflict: the local copy is the backup.
+  if ! git -C "$SCRIPT_DIR" merge-base --is-ancestor origin/main HEAD 2>/dev/null; then
+    echo "Existing history on origin/main; merging (local content wins)..."
+    if ! git -C "$SCRIPT_DIR" merge --allow-unrelated-histories -X ours --no-edit origin/main; then
+      git -C "$SCRIPT_DIR" merge --abort 2>/dev/null || true
+      echo "Error: could not merge origin/main automatically." >&2
+      echo "Resolve it, then run: bash $SCRIPT_DIR/sync.sh" >&2
+      exit 1
+    fi
+  fi
 fi
 
-git -C "$SCRIPT_DIR" push -u origin main 2>&1 || echo "Push will happen on next sync."
+# Run the first backup for real: rsync every source, commit, and push.
+echo ""
+if ! bash "$SCRIPT_DIR/sync.sh"; then
+  echo ""
+  echo "The initial backup did not complete. Fix the error above, then run:"
+  echo "  bash $SCRIPT_DIR/sync.sh"
+fi
 
 echo ""
 echo "=== Setup complete ==="

@@ -127,20 +127,60 @@ cd "$REPO_DIR"
 git config --local user.email "$GIT_EMAIL"
 git config --local user.name "$GIT_NAME"
 
-if git diff --quiet && git diff --cached --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+BRANCH="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo main)"
+
+# Fetch first. "No file changes" does not mean "nothing to push": a previous
+# run may have failed to push, and returning early here would strand those
+# commits forever while reporting "already up to date".
+if git remote get-url origin >/dev/null 2>&1; then
+  git fetch --quiet origin "$BRANCH" 2>/dev/null || true
+fi
+
+COMMITTED=false
+if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+  git add -A
+  COMMIT_MSG="sync($SOURCES_LABEL): $(date '+%Y-%m-%d %H:%M:%S')"
+  git commit --quiet -m "$COMMIT_MSG"
+  COMMITTED=true
+fi
+
+AHEAD=1
+BEHIND=0
+if git rev-parse --verify --quiet "origin/$BRANCH" >/dev/null; then
+  AHEAD="$(git rev-list --count "origin/$BRANCH..HEAD")"
+  BEHIND="$(git rev-list --count "HEAD..origin/$BRANCH")"
+fi
+
+if [ "$COMMITTED" = false ] && [ "$AHEAD" -eq 0 ]; then
+  if [ "$BEHIND" -gt 0 ]; then
+    git merge --ff-only "origin/$BRANCH" >/dev/null 2>&1 || true
+  fi
   notify "AI Syncing" "Nothing changed - already up to date" "$COMMITS_URL"
   echo "Nothing changed."
   exit 0
 fi
 
-git add -A
-COMMIT_MSG="sync($SOURCES_LABEL): $(date '+%Y-%m-%d %H:%M:%S')"
-git commit -m "$COMMIT_MSG"
+# A backup repo created in the GitHub UI starts with its own commit, so the two
+# histories are unrelated and a plain push can never fast-forward. Merge it,
+# keeping local content on conflict: the local copy is the backup.
+if [ "$AHEAD" -gt 0 ] && git rev-parse --verify --quiet "origin/$BRANCH" >/dev/null; then
+  if ! git merge-base --is-ancestor "origin/$BRANCH" HEAD 2>/dev/null; then
+    echo "Remote has commits we do not have; merging before push..."
+    if ! git merge --allow-unrelated-histories -X ours --no-edit "origin/$BRANCH"; then
+      git merge --abort 2>/dev/null || true
+      notify "AI Syncing Failed" "Cannot merge origin/$BRANCH - resolve manually"
+      echo "Error: could not merge origin/$BRANCH automatically." >&2
+      echo "Resolve it, then re-run: bash $0" >&2
+      exit 1
+    fi
+  fi
+fi
 
-if git push -u origin main; then
-  notify "AI Syncing" "Pushed: $COMMIT_MSG" "$COMMITS_URL"
+if git push -u origin "$BRANCH"; then
+  notify "AI Syncing" "Pushed: ${COMMIT_MSG:-up to date}" "$COMMITS_URL"
 else
   notify "AI Syncing Failed" "Push failed - check connection or logs"
+  echo "Error: push was rejected. Check remote access and branch protection." >&2
   exit 1
 fi
 

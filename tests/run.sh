@@ -418,6 +418,76 @@ assert_contains "missing config error" "No config.json found" "$OUTPUT"
 echo ""
 
 # ============================================================
+echo "--- 11. Existing Remote With Unrelated History ---"
+# ============================================================
+
+# Simulates a backup repo created in the GitHub UI: it already has a commit, so
+# the two histories are unrelated and a plain push can never fast-forward.
+EXISTING_BARE="$WORK_DIR/remote-existing.git"
+git init --quiet --bare "$EXISTING_BARE" -b main >/dev/null 2>&1
+SEED_DIR="$WORK_DIR/seed"
+git clone --quiet "$EXISTING_BARE" "$SEED_DIR" >/dev/null 2>&1
+echo "# AISynced" > "$SEED_DIR/README.md"
+git -C "$SEED_DIR" add README.md
+git -C "$SEED_DIR" -c user.email=seed@test -c user.name=seed commit --quiet -m "Initial commit"
+git -C "$SEED_DIR" push --quiet origin main >/dev/null 2>&1
+
+WS2="$WORK_DIR/ws-existing"
+mkdir -p "$WS2"
+cp "$REPO_DIR/sync.sh" "$WS2/"
+git -C "$WS2" init --quiet -b main >/dev/null 2>&1
+git -C "$WS2" remote add origin "$EXISTING_BARE"
+
+cat > "$WS2/config.json" <<CONF
+{
+  "backup_repo": "$EXISTING_BARE",
+  "commits_url": "https://example.com/commits",
+  "git_user_name": "Test Bot",
+  "git_email": "bot@test.com",
+  "schedule_hour": 15,
+  "sources": {
+    "claude": {
+      "enabled": true,
+      "source_dir": "$FAKE_CLAUDE",
+      "include": ["CLAUDE.md"]
+    }
+  }
+}
+CONF
+
+bash "$WS2/sync.sh" > "$WORK_DIR/sync8.log" 2>&1 || true
+
+REMOTE_TREE=$(git -C "$EXISTING_BARE" ls-tree -r --name-only main 2>/dev/null || true)
+assert_contains "unrelated history: backup data pushed" "data/claude/CLAUDE.md" "$REMOTE_TREE"
+assert_contains "unrelated history: remote README preserved" "README.md" "$REMOTE_TREE"
+assert_contains "unrelated history: merge logged" "merging before push" "$(cat "$WORK_DIR/sync8.log")"
+
+echo ""
+
+# ============================================================
+echo "--- 12. Unpushed Commits Push Even With No File Changes ---"
+# ============================================================
+
+# The old early-exit on "nothing changed" stranded commits from a failed push
+# forever while reporting "already up to date".
+BEFORE=$(git -C "$EXISTING_BARE" log --oneline main 2>/dev/null | wc -l | tr -d ' ')
+git -C "$WS2" -c user.email=test@test -c user.name=test commit --quiet --allow-empty \
+  -m "manual commit that never got pushed"
+bash "$WS2/sync.sh" > "$WORK_DIR/sync9.log" 2>&1 || true
+AFTER=$(git -C "$EXISTING_BARE" log --oneline main 2>/dev/null | wc -l | tr -d ' ')
+
+assert_eq "ahead-only: pushed without file changes" "$((BEFORE + 1))" "$AFTER"
+
+# And the still-idempotent case must keep working
+BEFORE=$(git -C "$EXISTING_BARE" log --oneline main 2>/dev/null | wc -l | tr -d ' ')
+bash "$WS2/sync.sh" > "$WORK_DIR/sync10.log" 2>&1 || true
+AFTER=$(git -C "$EXISTING_BARE" log --oneline main 2>/dev/null | wc -l | tr -d ' ')
+assert_eq "ahead-only: in-sync run stays quiet" "$BEFORE" "$AFTER"
+assert_contains "ahead-only: reports nothing changed" "Nothing changed" "$(cat "$WORK_DIR/sync10.log")"
+
+echo ""
+
+# ============================================================
 # Summary
 # ============================================================
 echo "==========================="
