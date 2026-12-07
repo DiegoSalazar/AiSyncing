@@ -130,7 +130,9 @@ cat > "$CONFIG" <<CONF
         "AGENTS.override.md",
         "config.toml",
         "*.config.toml",
-        "memories/**"
+        "memories/**",
+        "memories_v2/*.md",
+        "memories_v2/extensions/**"
       ]
     },
     "gemini": {
