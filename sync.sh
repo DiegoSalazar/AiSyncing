@@ -2,7 +2,9 @@
 # Syncs AI harness memories and config to a private GitHub repo.
 set -euo pipefail
 
-REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
+# AISYNCING_REPO_DIR lets tests (and coverage tools) run this script against a
+# scratch workspace without copying it there.
+REPO_DIR="${AISYNCING_REPO_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 CONFIG="$REPO_DIR/config.json"
 
 if [ ! -f "$CONFIG" ]; then

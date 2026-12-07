@@ -60,6 +60,13 @@ assert_file_not_exists() {
   fi
 }
 
+# Run the real sync.sh against a scratch workspace (keeps coverage on sync.sh).
+run_sync() {
+  local workspace="$1"
+  shift
+  AISYNCING_REPO_DIR="$workspace" bash "$REPO_DIR/sync.sh" "$@"
+}
+
 WORK_DIR=$(mktemp -d)
 trap 'rm -rf "$WORK_DIR"' EXIT
 
@@ -107,6 +114,20 @@ assert_contains "lmstudio: parent apps/" "+ /apps/" "$FILTER"
 assert_contains "lmstudio: parent apps/bionic/" "+ /apps/bionic/" "$FILTER"
 assert_contains "lmstudio: settings leaf" "+ /apps/bionic/settings.json" "$FILTER"
 assert_contains "lmstudio: skills leaf" "+ /apps/bionic/.internal/skills/**" "$FILTER"
+
+# Codex memories_v2 is itself a git repo: back up its notes, never its .git
+CODEX_SRC="$WORK_DIR/codex-src"
+CODEX_DST="$WORK_DIR/codex-dst"
+mkdir -p "$CODEX_SRC/memories_v2/.git" "$CODEX_SRC/memories_v2/extensions/ad_hoc" "$CODEX_DST"
+echo "note" > "$CODEX_SRC/memories_v2/notes.md"
+echo "ref: refs/heads/main" > "$CODEX_SRC/memories_v2/.git/HEAD"
+echo "ext" > "$CODEX_SRC/memories_v2/extensions/ad_hoc/tip.md"
+CODEX_FILTER_FILE="$WORK_DIR/codex.filter"
+run_filter '["memories_v2/*.md", "memories_v2/extensions/**"]' > "$CODEX_FILTER_FILE"
+rsync -a --filter="merge $CODEX_FILTER_FILE" "$CODEX_SRC/" "$CODEX_DST/"
+assert_file_exists "codex: memories_v2 notes backed up" "$CODEX_DST/memories_v2/notes.md"
+assert_file_exists "codex: memories_v2 extensions backed up" "$CODEX_DST/memories_v2/extensions/ad_hoc/tip.md"
+assert_file_not_exists "codex: nested .git never backed up" "$CODEX_DST/memories_v2/.git"
 
 echo ""
 
@@ -188,7 +209,6 @@ git init --bare "$BARE_REPO" -b main >/dev/null 2>&1
 # Create sync workspace
 SYNC_DIR="$WORK_DIR/workspace"
 mkdir -p "$SYNC_DIR"
-cp "$REPO_DIR/sync.sh" "$SYNC_DIR/"
 git -C "$SYNC_DIR" init -b main >/dev/null 2>&1
 git -C "$SYNC_DIR" remote add origin "$BARE_REPO"
 
@@ -214,7 +234,7 @@ cat > "$SYNC_DIR/config.json" <<CONF
 }
 CONF
 
-bash "$SYNC_DIR/sync.sh" > "$WORK_DIR/sync1.log" 2>&1
+run_sync "$SYNC_DIR" > "$WORK_DIR/sync1.log" 2>&1
 
 # Included files synced
 assert_file_exists "syncs CLAUDE.md" "$SYNC_DIR/data/claude/CLAUDE.md"
@@ -270,7 +290,7 @@ cat > "$SYNC_DIR/config.json" <<CONF
 }
 CONF
 
-bash "$SYNC_DIR/sync.sh" > "$WORK_DIR/sync2.log" 2>&1
+run_sync "$SYNC_DIR" > "$WORK_DIR/sync2.log" 2>&1
 
 assert_file_exists "multi: claude data present" "$SYNC_DIR/data/claude/CLAUDE.md"
 assert_file_exists "multi: codex AGENTS.md synced" "$SYNC_DIR/data/codex/AGENTS.md"
@@ -288,7 +308,7 @@ echo "--- 5. Idempotent (no changes = no commit) ---"
 # ============================================================
 
 BEFORE=$(git -C "$BARE_REPO" log --oneline 2>/dev/null | wc -l | tr -d ' ')
-bash "$SYNC_DIR/sync.sh" > "$WORK_DIR/sync3.log" 2>&1
+run_sync "$SYNC_DIR" > "$WORK_DIR/sync3.log" 2>&1
 AFTER=$(git -C "$BARE_REPO" log --oneline 2>/dev/null | wc -l | tr -d ' ')
 
 assert_eq "no changes = no new commit" "$BEFORE" "$AFTER"
@@ -326,7 +346,7 @@ cat > "$SYNC_DIR/config.json" <<CONF
 }
 CONF
 
-bash "$SYNC_DIR/sync.sh" > "$WORK_DIR/sync4.log" 2>&1
+run_sync "$SYNC_DIR" > "$WORK_DIR/sync4.log" 2>&1
 assert_file_not_exists "disabled source not synced" "$SYNC_DIR/data/gemini"
 
 echo ""
@@ -357,7 +377,7 @@ cat > "$SYNC_DIR/config.json" <<CONF
 }
 CONF
 
-bash "$SYNC_DIR/sync.sh" > "$WORK_DIR/sync5.log" 2>&1
+run_sync "$SYNC_DIR" > "$WORK_DIR/sync5.log" 2>&1
 assert_contains "logs skip for missing dir" "Skipping ghost" "$(cat "$WORK_DIR/sync5.log")"
 assert_file_exists "existing source still syncs" "$SYNC_DIR/data/claude/CLAUDE.md"
 
@@ -368,7 +388,7 @@ echo "--- 8. Source Changes Detected ---"
 # ============================================================
 
 echo "updated content" > "$FAKE_CLAUDE/CLAUDE.md"
-bash "$SYNC_DIR/sync.sh" > "$WORK_DIR/sync6.log" 2>&1
+run_sync "$SYNC_DIR" > "$WORK_DIR/sync6.log" 2>&1
 
 SYNCED_CONTENT=$(cat "$SYNC_DIR/data/claude/CLAUDE.md")
 assert_eq "picks up file changes" "updated content" "$SYNCED_CONTENT"
@@ -398,7 +418,7 @@ cat > "$SYNC_DIR/config.json" <<CONF
 CONF
 
 rm -f "$FAKE_CLAUDE/agents/helper.md"
-bash "$SYNC_DIR/sync.sh" > "$WORK_DIR/sync7.log" 2>&1
+run_sync "$SYNC_DIR" > "$WORK_DIR/sync7.log" 2>&1
 
 assert_file_not_exists "deleted file removed from backup" "$SYNC_DIR/data/claude/agents/helper.md"
 
@@ -410,9 +430,8 @@ echo "--- 10. No Config = Exit with Error ---"
 
 NO_CONFIG_DIR="$WORK_DIR/no-config"
 mkdir -p "$NO_CONFIG_DIR"
-cp "$REPO_DIR/sync.sh" "$NO_CONFIG_DIR/"
 
-OUTPUT=$(bash "$NO_CONFIG_DIR/sync.sh" 2>&1 || true)
+OUTPUT=$(run_sync "$NO_CONFIG_DIR" 2>&1 || true)
 assert_contains "missing config error" "No config.json found" "$OUTPUT"
 
 echo ""
@@ -434,7 +453,6 @@ git -C "$SEED_DIR" push --quiet origin main >/dev/null 2>&1
 
 WS2="$WORK_DIR/ws-existing"
 mkdir -p "$WS2"
-cp "$REPO_DIR/sync.sh" "$WS2/"
 git -C "$WS2" init --quiet -b main >/dev/null 2>&1
 git -C "$WS2" remote add origin "$EXISTING_BARE"
 
@@ -455,7 +473,7 @@ cat > "$WS2/config.json" <<CONF
 }
 CONF
 
-bash "$WS2/sync.sh" > "$WORK_DIR/sync8.log" 2>&1 || true
+run_sync "$WS2" > "$WORK_DIR/sync8.log" 2>&1 || true
 
 REMOTE_TREE=$(git -C "$EXISTING_BARE" ls-tree -r --name-only main 2>/dev/null || true)
 assert_contains "unrelated history: backup data pushed" "data/claude/CLAUDE.md" "$REMOTE_TREE"
@@ -473,14 +491,14 @@ echo "--- 12. Unpushed Commits Push Even With No File Changes ---"
 BEFORE=$(git -C "$EXISTING_BARE" log --oneline main 2>/dev/null | wc -l | tr -d ' ')
 git -C "$WS2" -c user.email=test@test -c user.name=test commit --quiet --allow-empty \
   -m "manual commit that never got pushed"
-bash "$WS2/sync.sh" > "$WORK_DIR/sync9.log" 2>&1 || true
+run_sync "$WS2" > "$WORK_DIR/sync9.log" 2>&1 || true
 AFTER=$(git -C "$EXISTING_BARE" log --oneline main 2>/dev/null | wc -l | tr -d ' ')
 
 assert_eq "ahead-only: pushed without file changes" "$((BEFORE + 1))" "$AFTER"
 
 # And the still-idempotent case must keep working
 BEFORE=$(git -C "$EXISTING_BARE" log --oneline main 2>/dev/null | wc -l | tr -d ' ')
-bash "$WS2/sync.sh" > "$WORK_DIR/sync10.log" 2>&1 || true
+run_sync "$WS2" > "$WORK_DIR/sync10.log" 2>&1 || true
 AFTER=$(git -C "$EXISTING_BARE" log --oneline main 2>/dev/null | wc -l | tr -d ' ')
 assert_eq "ahead-only: in-sync run stays quiet" "$BEFORE" "$AFTER"
 assert_contains "ahead-only: reports nothing changed" "Nothing changed" "$(cat "$WORK_DIR/sync10.log")"
