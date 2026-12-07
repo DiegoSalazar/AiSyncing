@@ -1,46 +1,131 @@
 <img src="banner.svg" alt="AiSyncing - backup your AI memories while you're not thinking about it" width="100%">
 
-[![Tests](https://github.com/DiegoSalazar/AiSyncing/actions/workflows/test.yml/badge.svg)](https://github.com/DiegoSalazar/AiSyncing/actions/workflows/test.yml)
-[![ShellCheck](https://img.shields.io/badge/shellcheck-passing-brightgreen)](https://github.com/DiegoSalazar/AiSyncing/actions/workflows/test.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Platform: macOS](https://img.shields.io/badge/platform-macOS-lightgrey)](README.md)
+<p align="center">
+  <a href="https://github.com/DiegoSalazar/AiSyncing/actions/workflows/test.yml"><img src="https://github.com/DiegoSalazar/AiSyncing/actions/workflows/test.yml/badge.svg" alt="CI"></a>
+  <a href="https://codecov.io/gh/DiegoSalazar/AiSyncing"><img src="https://codecov.io/gh/DiegoSalazar/AiSyncing/graph/badge.svg" alt="Coverage"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/platform-macOS-lightgrey" alt="Platform: macOS">
+  <img src="https://img.shields.io/badge/written%20in-bash-4EAA25?logo=gnubash&logoColor=white" alt="Written in bash">
+  <img src="https://img.shields.io/badge/dependencies-none-brightgreen" alt="No dependencies">
+</p>
 
-Automatic daily backups of your AI coding assistant memories, configs, and instruction files to a private GitHub repo.
+<h3 align="center">Your AI assistants spent months learning how you work.<br>AiSyncing makes sure you never lose it.</h3>
 
-Supports **Claude Code**, **OpenAI Codex**, **Gemini CLI**, **Cursor**, **LM Studio (Bionic)**, and any custom AI tool you add.
+<p align="center">
+Daily, versioned, private backups of the memories, instructions, skills, agents and settings that<br>
+<b>Claude Code</b>, <b>OpenAI Codex</b>, <b>Gemini CLI</b>, <b>Cursor</b> and <b>LM Studio</b> keep in hidden folders on your Mac.
+</p>
 
-## Features
+---
 
-- **Multi-tool**: backs up multiple AI harnesses simultaneously (Claude, Codex, Gemini, Cursor, LM Studio, or anything with a local config directory)
-- **Auto-setup**: interactive `setup.sh` detects installed AI tools, creates a private GitHub backup repo, and configures everything
-- **Configurable allow list**: per-source `include` patterns in `config.json` control exactly which files get backed up. Sane defaults for the top AI tools out of the box.
-- **Daily scheduled sync**: macOS LaunchAgent runs at your chosen hour. Each commit shows which sources changed: `sync(claude,codex): 2026-08-24 15:00:00`
-- **Native macOS notifications**: a compiled Swift helper app shows banner notifications on each sync. Click to open your backup's commit history on GitHub.
-- **Restore anywhere**: clone your backup repo on a new machine and rsync the data back
+## Why this exists
+
+Every AI coding tool now keeps state that gets more valuable with use:
+
+- `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` instruction files you have tuned for months
+- per-project **memories** the assistant wrote about your codebase and preferences
+- custom **skills, agents, slash commands and hooks**
+- MCP server lists and settings
+
+All of it lives in dotfolders like `~/.claude` and `~/.codex`. None of it is in your repos, few people back it up on purpose, and a laptop swap, a bad `rm -rf` or a tool update can wipe it. AiSyncing copies exactly those files to a **private GitHub repo** once a day, so you get:
+
+| | What you get |
+|---|---|
+| 🕰️ **History** | Every day is a commit. `git log -p data/claude/CLAUDE.md` shows how your instructions changed and when. |
+| 🔐 **Default-deny allow list** | Only the files you list are copied. Credentials, chat history and caches stay on your machine. |
+| 🧰 **Every tool in one place** | One backup repo, one folder per tool, commit messages that say which tools changed: `sync(claude,codex): …` |
+| 💤 **Nothing to remember** | A LaunchAgent runs it on schedule. A native notification tells you it worked; click it to see the commit. |
+| 🚚 **Restore in one command** | New Mac? Clone, `rsync` back, done. A round-trip script proves restore is byte-for-byte. |
+| 🪶 **No runtime to install** | Bash, `rsync`, `git` and `python3`, which macOS already has. No daemon, no account, no telemetry. |
+
+### Compared with what you might already do
+
+| | AiSyncing | Time Machine | Hand-kept dotfiles repo | iCloud/Dropbox symlink |
+|---|:---:|:---:|:---:|:---:|
+| Off-machine by default | ✅ | ❌ needs a drive | ✅ | ✅ |
+| Readable per-file history and diffs | ✅ | ❌ | ✅ if you commit | ❌ |
+| Runs without you thinking about it | ✅ | ✅ | ❌ | ✅ |
+| Copies only what you choose | ✅ | ❌ whole disk | ✅ | ❌ whole folder |
+| Safe with tools that rewrite their own files | ✅ copies, never links | ✅ | ⚠️ symlinks break | ⚠️ sync conflicts |
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph mac["Your Mac"]
+        LA["⏰ LaunchAgent<br/>daily at your hour"] --> S["sync.sh"]
+        C[("~/.claude")] --> S
+        X[("~/.codex")] --> S
+        G[("~/.gemini")] --> S
+        CU[("~/.cursor")] --> S
+        LM[("~/.lmstudio")] --> S
+        CFG["config.json<br/>allow lists"] -.-> S
+        S --> D["data/ per tool<br/>local git clone"]
+        S --> N["🔔 Notification"]
+    end
+    D -- "git push" --> GH[("🔒 Private GitHub repo")]
+    GH --> ACT["GitHub Action<br/>rebuilds the index README"]
+    N -. click .-> GH
+```
+
+Each run:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant L as LaunchAgent
+    participant S as sync.sh
+    participant R as rsync
+    participant G as git
+    participant H as GitHub (private)
+    L->>S: start at schedule_hour
+    loop each enabled tool
+        S->>S: turn the include list into rsync filter rules
+        S->>R: copy matching files into data/TOOL/, mirroring deletions
+    end
+    S->>G: fetch origin first
+    alt files changed
+        G->>G: commit "sync(claude,codex): date time"
+    end
+    alt remote has history we don't (e.g. a repo made in the GitHub UI)
+        G->>G: merge, keeping the local copy on conflict
+    end
+    alt ahead of origin (new commit, or an earlier push that failed)
+        G->>H: push
+        S-->>L: 🔔 "Pushed" (click opens the commit list)
+    else nothing to do
+        S-->>L: 🔔 "Already up to date"
+    end
+```
+
+### The allow list
+
+Nothing is copied unless a pattern names it. Each tool's `include` list becomes rsync filter rules: parent folders are added for you, and a final `- *` excludes everything else.
+
+```mermaid
+flowchart LR
+    A["include:<br/>projects/*/memory/**"] --> B["+ /projects/<br/>+ /projects/*/<br/>+ /projects/*/memory/<br/>+ /projects/*/memory/**<br/>- *"]
+    B --> C["✅ projects/app/memory/MEMORY.md<br/>❌ projects/app/history.jsonl<br/>❌ .credentials.json"]
+```
 
 ## What it backs up
 
-AI coding assistants store persistent memories, custom agents, instruction files, and config locally. This tool syncs them to a private GitHub repo so you never lose them.
+Defaults per tool. Setup turns on each tool it finds, and every list can be edited.
 
-**Default include lists per tool:**
-
-| Tool | Source directory | Files backed up |
-|------|----------------|-----------------|
-| Claude Code | `~/.claude` | `CLAUDE.md`, `settings.json`, `config.json`, `projects/*/memory/**`, `agents/**`, `commands/**`, `hooks/**`, `skills/**` |
+| Tool | Folder | Files backed up |
+|------|--------|-----------------|
+| Claude Code | `~/.claude` | `CLAUDE.md`, `settings.json`, `config.json`, `remote-settings.json`, `package.json`, `projects/*/memory/**`, `agents/**`, `commands/**`, `hooks/**`, `skills/**` |
 | OpenAI Codex | `~/.codex` | `AGENTS.md`, `AGENTS.override.md`, `config.toml`, `*.config.toml`, `memories/**`, `memories_v2/*.md`, `memories_v2/extensions/**` |
 | Gemini CLI | `~/.gemini` | `GEMINI.md`, `settings.json`, `commands/**`, `extensions/**` |
 | Cursor | `~/.cursor` | `rules/**` (`.mdc` files), `mcp.json`, `permissions.json` |
 | LM Studio (Bionic) | `~/.lmstudio` | `apps/bionic/settings.json`, `apps/bionic/projects/*/project.json`, `apps/bionic/.internal/skills/**`, `config-presets/**` |
+| Anything else | any folder | whatever you list. See [Adding a custom AI tool](#adding-a-custom-ai-tool). |
 
-Setup auto-detects which tools are installed and enables them. All include lists are fully configurable.
-
-## Requirements
-
-- macOS (for notifications and scheduled sync via LaunchAgent)
-- [GitHub CLI](https://cli.github.com/) (`brew install gh`), authenticated
-- `git`, `python3`, `rsync` (pre-installed on macOS)
+**Never copied by default:** login tokens and credential files, chat transcripts, caches, logs and databases. To back one up you have to add it on purpose.
 
 ## Quick start
+
+**Requirements:** macOS, the [GitHub CLI](https://cli.github.com/) signed in (`brew install gh && gh auth login`), and Xcode Command Line Tools for the notification helper (`xcode-select --install`). `git`, `python3` and `rsync` come with macOS.
 
 ```bash
 git clone https://github.com/DiegoSalazar/AiSyncing.git ~/AiSyncing
@@ -48,40 +133,21 @@ cd ~/AiSyncing
 bash setup.sh
 ```
 
-Setup will walk you through:
+Setup walks you through five steps:
 
-1. **Backup repo**: picks a name, auto-creates a private GitHub repo via `gh`
-2. **Git identity**: name and email for backup commits (defaults to your global git config)
-3. **AI tools**: auto-detects installed tools by checking for their config directories
-4. **Schedule**: which hour to run the daily sync (default: 3 PM)
-5. **Build and install**: compiles the notification helper, installs the LaunchAgent, pushes the initial backup
+1. **Backup repo**: you pick a name, and it creates a **private** GitHub repo with `gh`.
+2. **Git identity**: the name and email for backup commits. It defaults to your global git config.
+3. **AI tools**: it finds installed tools by checking for their config folders.
+4. **Schedule**: the hour of the daily sync. It defaults to 3 PM.
+5. **Install**: it builds the notification helper, installs the LaunchAgent and pushes the first backup.
 
-The AiSyncing template repo is saved as the `upstream` remote so you can pull updates later.
-
-## Manual sync
-
-```bash
-bash ~/AiSyncing/sync.sh
-```
-
-## How it works
-
-1. For each enabled source, `sync.sh` reads the `include` list from `config.json`
-2. Generates rsync filter rules at runtime (auto-includes parent directories for nested patterns)
-3. Rsyncs each source directory into `data/<source>/`
-4. Commits with a message showing which sources changed: `sync(claude,gemini): 2026-08-24 15:00:00`
-5. Pushes to your private backup repo
-6. Sends a macOS notification (click to open commit history)
-
-Sources with missing directories are skipped with a warning, not fatal. If no sources sync, you get a notification about it.
+To sync right now: `bash ~/AiSyncing/sync.sh`. Logs go to `~/Library/Logs/ai-syncing.log`.
 
 ## Configuration
 
-Everything is in `config.json` (created by `setup.sh`). See `config.example.json` for the full schema.
+Everything is in `config.json`, which `setup.sh` creates. `config.example.json` shows the full schema.
 
 ### Changing what gets backed up
-
-Each source has an `include` array of glob patterns. Edit it to add or remove files:
 
 ```json
 {
@@ -89,22 +155,17 @@ Each source has an `include` array of glob patterns. Edit it to add or remove fi
     "claude": {
       "enabled": true,
       "source_dir": "~/.claude",
-      "include": [
-        "CLAUDE.md",
-        "projects/*/memory/**",
-        "agents/**",
-        "my-custom-dir/**"
-      ]
+      "include": ["CLAUDE.md", "projects/*/memory/**", "agents/**", "my-custom-dir/**"]
     }
   }
 }
 ```
 
-Patterns follow rsync include syntax. Parent directories are auto-included for nested paths. Anything not matched is excluded.
+Patterns use rsync include syntax, and parent folders are added for you. Tools whose folder is missing are skipped with a warning. If no tool syncs at all, you get a notification.
 
 ### Adding a custom AI tool
 
-Add a new entry to `sources` with any name, its config directory, and the files you want backed up. For example, to add Windsurf (Codeium):
+Add any name under `sources`. Each tool gets its own `data/<name>/` folder. For example, Windsurf:
 
 ```json
 {
@@ -112,59 +173,45 @@ Add a new entry to `sources` with any name, its config directory, and the files 
     "windsurf": {
       "enabled": true,
       "source_dir": "~/.codeium/windsurf",
-      "include": [
-        ".windsurfrules",
-        "memories/**",
-        "config.json",
-        "settings.json",
-        "prompts/**"
-      ]
+      "include": [".windsurfrules", "memories/**", "settings.json", "prompts/**"]
     }
   }
 }
 ```
 
-The sync script handles any number of sources. Each gets its own `data/<name>/` subdirectory in the backup.
-
 ### Changing the schedule
 
-Edit `schedule_hour` in `config.json`, then re-run `bash setup.sh` to update the LaunchAgent.
+Edit `schedule_hour` in `config.json`, then run `bash setup.sh` again to update the LaunchAgent.
 
 ## Notifications
 
-On macOS, each sync sends a banner notification showing the result. Click it to open your backup's commit history on GitHub.
-
-The notification helper is a minimal Swift app (`notifier.swift`) compiled into `AiSyncing.app` during setup. It runs as a background process (no dock icon) and uses macOS UserNotifications for proper banner support with click actions.
-
-On first notification, macOS will ask to allow notifications from "AI Syncing". Click Allow.
-
-Falls back to `osascript` if the app isn't built (no click-to-open in fallback mode).
-
-Logs: `~/Library/Logs/ai-syncing.log`
+Each sync shows a native macOS banner, and clicking it opens your backup's commit history. The helper is a small Swift app (`notifier.swift`) that setup compiles into `AiSyncing.app`. It runs in the background with no Dock icon. The first time, macOS asks whether to allow notifications from "AI Syncing". If the app isn't built, AiSyncing falls back to `osascript` banners, which can't be clicked.
 
 ## Restore
-
-Clone your backup repo on a new machine and copy the data back:
 
 ```bash
 git clone git@github.com:you/ai-backup.git ~/AiSyncing
 rsync -av ~/AiSyncing/data/claude/ ~/.claude/
-rsync -av ~/AiSyncing/data/codex/ ~/.codex/
+rsync -av ~/AiSyncing/data/codex/  ~/.codex/
 rsync -av ~/AiSyncing/data/gemini/ ~/.gemini/
 rsync -av ~/AiSyncing/data/cursor/ ~/.cursor/
-# Re-enable scheduled sync:
-bash ~/AiSyncing/setup.sh
+bash ~/AiSyncing/setup.sh   # turn the daily sync back on
 ```
 
-### Verifying the round-trip
+Before you rely on it, run `bash scripts/test-restore.sh`. It backs up `~/.claude` into a temp folder, restores into a second one, and checks that every file comes back byte-for-byte. Your real files aren't touched.
 
-A test script proves the full backup-restore cycle works without touching your real files. It syncs `~/.claude` to a temp directory, restores to a second temp directory, and diffs the two:
+## Quality
 
-```bash
-bash scripts/test-restore.sh
-```
-
-The test verifies every backed-up file is restored byte-for-byte and checks that key files (memories, config, settings) are present. Both directories are cleaned up automatically.
+- **End-to-end tests** (`tests/run.sh`) build real git remotes in temp folders and run the real `sync.sh` against them. They cover:
+  - filter generation and config reading
+  - one tool and several tools at once
+  - doing nothing when nothing changed, and removing files you deleted
+  - disabled and missing tools
+  - a missing config
+  - backup repos created in the GitHub UI, and retrying a push that failed earlier
+- **CI** runs [ShellCheck](https://www.shellcheck.net/) on every script, then the test suite on **macOS and Ubuntu**.
+- **Coverage** is measured with [kcov](https://github.com/SimonKagstrom/kcov) and reported to Codecov. Each CI run also shows a per-script table in its job summary.
+- **Staying current**: a weekly Action checks each tool's official docs for changes and opens an issue when a default list may need updating.
 
 ## Uninstall
 
@@ -172,22 +219,20 @@ The test verifies every backed-up file is restored byte-for-byte and checks that
 bash ~/AiSyncing/uninstall.sh
 ```
 
-Stops the LaunchAgent and removes the compiled notification app. Your backup data and config are left in place.
+This stops the LaunchAgent and removes the notification app. Your backup data and `config.json` stay where they are.
 
-## Staying current
+## Updating
 
-A weekly GitHub Action (`Research AI Tools`) monitors official documentation for all supported tools. It fetches doc pages from each tool's repo, hashes the content, and compares against stored baselines. If any docs change or become unreachable, it opens a GitHub issue for review. Can also be triggered manually from the Actions tab.
-
-### Updating the template
-
-Setup saves the AiSyncing template as the `upstream` remote:
+Setup saves this template as the `upstream` remote:
 
 ```bash
-cd ~/AiSyncing
-git fetch upstream
-git merge upstream/main
+cd ~/AiSyncing && git fetch upstream && git merge upstream/main
 ```
+
+## Contributing
+
+Issues and PRs are welcome, especially default allow lists for tools not listed yet. Run `bash tests/run.sh` and `shellcheck *.sh scripts/*.sh tests/*.sh` before you open a PR.
 
 ## License
 
-MIT
+[MIT](LICENSE)
