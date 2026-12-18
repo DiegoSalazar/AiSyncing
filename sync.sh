@@ -4,8 +4,12 @@ set -euo pipefail
 
 # AISYNCING_REPO_DIR lets tests (and coverage tools) run this script against a
 # scratch workspace without copying it there.
-REPO_DIR="${AISYNCING_REPO_DIR:-$(cd "$(dirname "$0")" && pwd)}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_DIR="${AISYNCING_REPO_DIR:-$SCRIPT_DIR}"
 CONFIG="$REPO_DIR/config.json"
+
+# shellcheck source=lib/safety.sh
+source "$SCRIPT_DIR/lib/safety.sh"
 
 if [ ! -f "$CONFIG" ]; then
   echo "No config.json found. Run setup.sh first."
@@ -31,9 +35,21 @@ else:
 " "$CONFIG" "$1"
 }
 
+# Read an optional top-level config value, printing a default when it's absent
+read_config_default() {
+  python3 -c "
+import json, sys
+with open(sys.argv[1]) as f:
+    c = json.load(f)
+v = c.get(sys.argv[2], json.loads(sys.argv[3]))
+print(('true' if v else 'false') if isinstance(v, bool) else v)
+" "$CONFIG" "$1" "$2"
+}
+
 GIT_NAME="$(read_config git_user_name)"
 GIT_EMAIL="$(read_config git_email)"
 COMMITS_URL="$(read_config commits_url)"
+SECRET_SCAN="$(read_config_default secret_scan true)"
 
 # Ensure SSH agent is reachable in LaunchAgent context
 if [ -z "${SSH_AUTH_SOCK:-}" ]; then
@@ -138,8 +154,24 @@ if git remote get-url origin >/dev/null 2>&1; then
   git fetch --quiet origin "$BRANCH" 2>/dev/null || true
 fi
 
+fail() {
+  echo "$1" >&2
+  notify "AI Syncing Failed" "$1"
+  exit 1
+}
+
+# Scan before anything is committed, so a secret never enters history.
+SCANNED=false
+scan_once() {
+  [ "$SECRET_SCAN" = "true" ] || return 0
+  [ "$SCANNED" = "true" ] && return 0
+  scan_for_secrets "$REPO_DIR/data" || fail "Sync blocked: possible secret in backup - see log"
+  SCANNED=true
+}
+
 COMMITTED=false
 if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+  scan_once
   git add -A
   COMMIT_MSG="sync($SOURCES_LABEL): $(date '+%Y-%m-%d %H:%M:%S')"
   git commit --quiet -m "$COMMIT_MSG"
@@ -177,6 +209,12 @@ if [ "$AHEAD" -gt 0 ] && git rev-parse --verify --quiet "origin/$BRANCH" >/dev/n
     fi
   fi
 fi
+
+# Commits left from an earlier failed push are scanned too, and nothing goes
+# to a repo that isn't confirmed private.
+scan_once
+check_repo_private "$(git config --get remote.origin.url)" ||
+  fail "Sync blocked: backup repo is not confirmed private - see log"
 
 if git push -u origin "$BRANCH"; then
   notify "AI Syncing" "Pushed: ${COMMIT_MSG:-up to date}" "$COMMITS_URL"

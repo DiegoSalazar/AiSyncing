@@ -36,7 +36,11 @@ All of it lives in dotfolders like `~/.claude` and `~/.codex`. None of it is in 
 | 🧰 **Every tool in one place** | One backup repo, one folder per tool, commit messages that say which tools changed: `sync(claude,codex): …` |
 | 💤 **Nothing to remember** | A LaunchAgent runs it on schedule. A native notification tells you it worked; click it to see the commit. |
 | 🚚 **Restore in one command** | New Mac? Clone, `rsync` back, done. A round-trip script proves restore is byte-for-byte. |
-| 🪶 **No runtime to install** | Bash, `rsync`, `git` and `python3`, which macOS already has. No daemon, no account, no telemetry. |
+| 🪶 **No runtime to install** | Bash, `rsync`, `git` and `python3`, which macOS already has, plus `gitleaks` for the secret scan. No daemon, no account, no telemetry. |
+
+### Where it's going
+
+The goal is agent omnipresence: start a task in one AI tool, pick it up in another, on any of your computers, without re-explaining anything. Hop from Claude Code to Codex when you hit a limit, or from your desktop to your laptop, and carry on where you left off. That covers short-term hand-offs (the goal, plan, todos, branch and last decisions of what you're doing now) and long-term memory that every tool starts with. Today AiSyncing does the foundation: safe, automatic backups of each tool's memory and config to a private repo you own. Hand-offs come next.
 
 ### Compared with what you might already do
 
@@ -85,12 +89,14 @@ sequenceDiagram
     end
     S->>G: fetch origin first
     alt files changed
+        S->>S: gitleaks scans data/, and stops the run on a possible secret
         G->>G: commit "sync(claude,codex): date time"
     end
     alt remote has history we don't (e.g. a repo made in the GitHub UI)
         G->>G: merge, keeping the local copy on conflict
     end
     alt ahead of origin (new commit, or an earlier push that failed)
+        S->>H: gh confirms the repo is private, or the run stops
         G->>H: push
         S-->>L: 🔔 "Pushed" (click opens the commit list)
     else nothing to do
@@ -125,7 +131,7 @@ Defaults per tool. Setup turns on each tool it finds, and every list can be edit
 
 ## Quick start
 
-**Requirements:** macOS, the [GitHub CLI](https://cli.github.com/) signed in (`brew install gh && gh auth login`), and Xcode Command Line Tools for the notification helper (`xcode-select --install`). `git`, `python3` and `rsync` come with macOS.
+**Requirements:** macOS, the [GitHub CLI](https://cli.github.com/) signed in (`brew install gh && gh auth login`), [gitleaks](https://github.com/gitleaks/gitleaks) (`brew install gitleaks`), and Xcode Command Line Tools for the notification helper (`xcode-select --install`). `git`, `python3` and `rsync` come with macOS.
 
 ```bash
 git clone https://github.com/DiegoSalazar/AiSyncing.git ~/AiSyncing
@@ -142,6 +148,8 @@ Setup walks you through five steps:
 5. **Install**: it builds the notification helper, installs the LaunchAgent and pushes the first backup.
 
 To sync right now: `bash ~/AiSyncing/sync.sh`. Logs go to `~/Library/Logs/ai-syncing.log`.
+
+Setup is safe to run again. If `config.json` exists, its values become the defaults, and your sources, include lists and other settings are kept. Built-in tools it doesn't list yet are added, and the previous file is saved as `config.json.bak`.
 
 ## Configuration
 
@@ -179,6 +187,13 @@ Add any name under `sources`. Each tool gets its own `data/<name>/` folder. For 
 }
 ```
 
+### Safety checks
+
+Backups can include settings files that hold API keys or tokens, so every sync checks two things before it pushes:
+
+- **Secret scan**: gitleaks scans `data/`. If it finds something, nothing is committed or pushed, and you get a notification. Remove the secret from the source file, or drop that file from the tool's `include` list. To turn the scan off, set `"secret_scan": false` in `config.json` (not recommended).
+- **Private repo**: for a GitHub remote, `gh` must confirm the backup repo is private. A public repo, or one whose visibility can't be confirmed, is never pushed to. Remotes outside GitHub skip this check.
+
 ### Changing the schedule
 
 Edit `schedule_hour` in `config.json`, then run `bash setup.sh` again to update the LaunchAgent.
@@ -209,6 +224,8 @@ Before you rely on it, run `bash scripts/test-restore.sh`. It backs up `~/.claud
   - disabled and missing tools
   - a missing config
   - backup repos created in the GitHub UI, and retrying a push that failed earlier
+  - a commit the README workflow made on the backup repo since the last sync
+  - the secret scan, the private-repo check, and running setup again over a custom config
 - **CI** runs [ShellCheck](https://www.shellcheck.net/) on every script, then the test suite on **macOS and Ubuntu**.
 - **Coverage** is measured with [kcov](https://github.com/SimonKagstrom/kcov) and reported to Codecov. Each CI run also shows a per-script table in its job summary.
 - **Staying current**: a weekly Action checks each tool's official docs for changes and opens an issue when a default list may need updating.
@@ -231,7 +248,7 @@ cd ~/AiSyncing && git fetch upstream && git merge upstream/main
 
 ## Contributing
 
-Issues and PRs are welcome, especially default allow lists for tools not listed yet. Run `bash tests/run.sh` and `shellcheck *.sh scripts/*.sh tests/*.sh` before you open a PR.
+Issues and PRs are welcome, especially default allow lists for tools not listed yet. Run `bash tests/run.sh` and `shellcheck *.sh lib/*.sh scripts/*.sh tests/*.sh` before you open a PR.
 
 ## License
 

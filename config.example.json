@@ -4,6 +4,7 @@
   "git_user_name": "Your Name",
   "git_email": "you@example.com",
   "schedule_hour": 15,
+  "secret_scan": true,
   "sources": {
     "claude": {
       "enabled": true,

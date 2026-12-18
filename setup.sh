@@ -1,9 +1,26 @@
 #!/usr/bin/env bash
 # Interactive setup: creates a private backup repo, writes config, and installs daily sync.
+# Safe to re-run: an existing config.json is kept, and its values become the defaults.
+# Set AISYNCING_SKIP_INSTALL=1 to skip building the notifier and installing the
+# LaunchAgent (used by the test suite).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CONFIG="$SCRIPT_DIR/config.json"
+
+# shellcheck source=lib/safety.sh
+source "$SCRIPT_DIR/lib/safety.sh"
+
+# Prints a top-level value from the existing config.json, or nothing.
+existing_config() {
+  [ -f "$CONFIG" ] || return 0
+  python3 -c "
+import json, sys
+with open(sys.argv[1]) as f:
+    v = json.load(f).get(sys.argv[2], '')
+print(v)
+" "$CONFIG" "$1" 2>/dev/null || true
+}
 
 echo "=== AI Syncing Setup ==="
 echo ""
@@ -11,12 +28,18 @@ echo "Automatic daily backups of your AI tool memories, configs, and instruction
 echo ""
 
 # --- Prerequisites ---
-for cmd in gh git python3 rsync; do
+for cmd in gh git python3 rsync gitleaks; do
   if ! command -v "$cmd" &>/dev/null; then
     echo "Error: $cmd is required but not found."
+    [ "$cmd" = "gitleaks" ] && echo "It checks each backup for secrets before it's pushed. Install it with: brew install gitleaks"
     exit 1
   fi
 done
+
+if [ -f "$CONFIG" ]; then
+  echo "Found an existing config.json. Its values are the defaults below, and its sources are kept."
+  echo ""
+fi
 
 if ! gh auth status &>/dev/null 2>&1; then
   echo "Error: Not authenticated with GitHub. Run: gh auth login"
@@ -28,7 +51,11 @@ echo "GitHub user: $GH_USER"
 
 # --- Backup repo ---
 echo ""
+EXISTING_REPO_URL="$(existing_config backup_repo)"
 DEFAULT_REPO_NAME="ai-backup"
+if [ -n "$EXISTING_REPO_URL" ]; then
+  DEFAULT_REPO_NAME="$(basename "$EXISTING_REPO_URL" .git)"
+fi
 read -rp "Backup repo name [$DEFAULT_REPO_NAME]: " REPO_NAME
 REPO_NAME="${REPO_NAME:-$DEFAULT_REPO_NAME}"
 FULL_REPO="$GH_USER/$REPO_NAME"
@@ -58,10 +85,15 @@ else
 fi
 COMMITS_URL="https://github.com/${FULL_REPO}/commits/main"
 
+# Backups hold memories and config, so never push them to a public repo.
+check_repo_private "$REPO_URL" || exit 1
+
 # --- Git identity ---
 echo ""
-DEFAULT_NAME=$(git config --global user.name 2>/dev/null || echo "")
-DEFAULT_EMAIL=$(git config --global user.email 2>/dev/null || echo "")
+DEFAULT_NAME="$(existing_config git_user_name)"
+DEFAULT_EMAIL="$(existing_config git_email)"
+[ -n "$DEFAULT_NAME" ] || DEFAULT_NAME=$(git config --global user.name 2>/dev/null || echo "")
+[ -n "$DEFAULT_EMAIL" ] || DEFAULT_EMAIL=$(git config --global user.email 2>/dev/null || echo "")
 
 read -rp "Git name [$DEFAULT_NAME]: " GIT_NAME
 GIT_NAME="${GIT_NAME:-$DEFAULT_NAME}"
@@ -94,83 +126,26 @@ printf "  %s LM Studio    (~/.lmstudio)\n" "$([ "$LMSTUDIO_ENABLED" = true ] && 
 echo ""
 
 # --- Schedule ---
-read -rp "Daily sync hour (0-23) [15]: " SCHEDULE_HOUR
-SCHEDULE_HOUR="${SCHEDULE_HOUR:-15}"
+DEFAULT_HOUR="$(existing_config schedule_hour)"
+DEFAULT_HOUR="${DEFAULT_HOUR:-15}"
+read -rp "Daily sync hour (0-23) [$DEFAULT_HOUR]: " SCHEDULE_HOUR
+SCHEDULE_HOUR="${SCHEDULE_HOUR:-$DEFAULT_HOUR}"
+if ! [[ "$SCHEDULE_HOUR" =~ ^([0-9]|1[0-9]|2[0-3])$ ]]; then
+  echo "Error: sync hour must be a number from 0 to 23."
+  exit 1
+fi
 
 # --- Write config ---
-cat > "$CONFIG" <<CONF
-{
-  "backup_repo": "$REPO_URL",
-  "commits_url": "$COMMITS_URL",
-  "git_user_name": "$GIT_NAME",
-  "git_email": "$GIT_EMAIL",
-  "schedule_hour": $SCHEDULE_HOUR,
-  "sources": {
-    "claude": {
-      "enabled": $CLAUDE_ENABLED,
-      "source_dir": "~/.claude",
-      "include": [
-        "CLAUDE.md",
-        "config.json",
-        "settings.json",
-        "remote-settings.json",
-        "package.json",
-        "projects/*/memory/**",
-        "agents/**",
-        "commands/**",
-        "hooks/**",
-        "skills/**"
-      ]
-    },
-    "codex": {
-      "enabled": $CODEX_ENABLED,
-      "source_dir": "~/.codex",
-      "include": [
-        "AGENTS.md",
-        "AGENTS.override.md",
-        "config.toml",
-        "*.config.toml",
-        "memories/**",
-        "memories_v2/*.md",
-        "memories_v2/extensions/**"
-      ]
-    },
-    "gemini": {
-      "enabled": $GEMINI_ENABLED,
-      "source_dir": "~/.gemini",
-      "include": [
-        "GEMINI.md",
-        "settings.json",
-        "commands/**",
-        "extensions/**"
-      ]
-    },
-    "cursor": {
-      "enabled": $CURSOR_ENABLED,
-      "source_dir": "~/.cursor",
-      "include": [
-        "rules/**",
-        "mcp.json",
-        "permissions.json"
-      ]
-    },
-    "lmstudio": {
-      "enabled": $LMSTUDIO_ENABLED,
-      "source_dir": "~/.lmstudio",
-      "include": [
-        "apps/bionic/settings.json",
-        "apps/bionic/projects/*/project.json",
-        "apps/bionic/.internal/skills/**",
-        "config-presets/**"
-      ]
-    }
-  }
-}
-CONF
-echo "Config written to config.json"
+# On a re-run the existing config.json wins: its sources, include lists and any
+# other keys are kept, built-in tools it doesn't list yet are added, and only
+# the answers above are updated. The old file is saved as config.json.bak.
+[ -f "$CONFIG" ] && cp "$CONFIG" "$CONFIG.bak"
+python3 "$SCRIPT_DIR/lib/write_config.py" "$CONFIG" "$REPO_URL" "$COMMITS_URL" \
+  "$GIT_NAME" "$GIT_EMAIL" "$SCHEDULE_HOUR" \
+  "$CLAUDE_ENABLED" "$CODEX_ENABLED" "$GEMINI_ENABLED" "$CURSOR_ENABLED" "$LMSTUDIO_ENABLED"
 
 # --- Build notification helper (macOS) ---
-if [ "$(uname)" = "Darwin" ]; then
+if [ "$(uname)" = "Darwin" ] && [ -z "${AISYNCING_SKIP_INSTALL:-}" ]; then
   echo ""
   echo "Building notification helper..."
   APP_DIR="$SCRIPT_DIR/AiSyncing.app"
