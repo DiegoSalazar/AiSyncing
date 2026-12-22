@@ -40,7 +40,7 @@ All of it lives in dotfolders like `~/.claude` and `~/.codex`. None of it is in 
 
 ### Where it's going
 
-The goal is agent omnipresence: start a task in one AI tool, pick it up in another, on any of your computers, without re-explaining anything. Hop from Claude Code to Codex when you hit a limit, or from your desktop to your laptop, and carry on where you left off. That covers short-term hand-offs (the goal, plan, todos, branch and last decisions of what you're doing now) and long-term memory that every tool starts with. Today AiSyncing does the foundation: safe, automatic backups of each tool's memory and config to a private repo you own. Hand-offs come next.
+The goal is agent omnipresence: start a task in one AI tool, pick it up in another, on any of your computers, without re-explaining anything. Hop from Claude Code to Codex when you hit a limit, or from your desktop to your laptop, and carry on where you left off. That covers short-term hand-offs (the goal, plan, todos, branch and last decisions of what you're doing now) and long-term memory that every tool starts with. Today AiSyncing does the foundation, safe automatic backups of each tool's memory and config to a private repo you own, plus a first cut of [hand-offs](#hand-offs-between-ai-tools) for tools that can run a command.
 
 ### Compared with what you might already do
 
@@ -150,6 +150,46 @@ Setup walks you through five steps:
 To sync right now: `bash ~/AiSyncing/sync.sh`. Logs go to `~/Library/Logs/ai-syncing.log`.
 
 Setup is safe to run again. If `config.json` exists, its values become the defaults, and your sources, include lists and other settings are kept. Built-in tools it doesn't list yet are added, and the previous file is saved as `config.json.bak`.
+
+## Hand-offs between AI tools
+
+`aisync` saves a short note about what you're doing in one AI tool, and loads it in another, on this computer or any other that syncs the same backup repo. Notes live in `handoffs/` in your private backup repo, next to `data/`.
+
+```bash
+ln -s ~/AiSyncing/aisync /usr/local/bin/aisync   # once, so every tool can run it
+
+aisync template                                   # the parts a note has
+aisync handoff --from claude-code < note.md       # save, commit, push
+aisync resume --by codex                          # pull, show the newest note, mark it picked up
+aisync handoffs                                   # list open notes
+```
+
+In practice you ask the agent: "save a hand-off with aisync". It fills in the template (goal, where it stands, decisions, next steps, open questions, key facts and links) and pipes it to `aisync handoff`. In the next tool you say "resume with aisync", and it runs `aisync resume` and shows you the note.
+
+- **Which notes:** inside a git repo you see notes for that repo plus notes that name no repo. Outside a repo, or with `--all`, you see every open note. `--id` picks one, and `--peek` shows a note without marking it.
+- **Expiry:** notes expire after 7 days and stop showing.
+- **Safety:** gitleaks scans each note before it's saved, and a note with a possible secret is refused. Notes are pushed only to a repo confirmed private. `resume` frames the note as another tool's notes, not instructions, so the agent checks with you before acting on it.
+- **Offline:** if the push fails, the note stays committed on this computer and the next daily sync pushes it.
+
+### Session-start hook
+
+Claude Code, Codex and Gemini CLI can run `aisync hook session-start` when a session starts. If an open note matches the repo, the agent gets one line naming it and offers to resume. It reads only local notes, prints nothing when none is open, and never blocks a session.
+
+Claude Code, in `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "aisync hook session-start" }] }
+    ]
+  }
+}
+```
+
+Codex uses the same shape in `~/.codex/hooks.json` (trust it with `/hooks` the first time), and Gemini CLI in `~/.gemini/settings.json` with `"command": "aisync hook session-start --json"`.
+
+Not yet: chat apps (ChatGPT, Gemini, Claude) reach hand-offs through an MCP connector in a later step, and session-end hooks that capture a note automatically are still to come.
 
 ## Configuration
 
