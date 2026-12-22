@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: ShellCheck
-        run: shellcheck setup.sh sync.sh uninstall.sh lib/*.sh tests/*.sh scripts/*.sh
+        run: shellcheck setup.sh sync.sh uninstall.sh memory.sh lib/*.sh tests/*.sh scripts/*.sh
 
   test:
     name: Tests (${{ matrix.os }})

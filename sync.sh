@@ -166,6 +166,8 @@ scan_once() {
   [ "$SECRET_SCAN" = "true" ] || return 0
   [ "$SCANNED" = "true" ] && return 0
   scan_for_secrets "$REPO_DIR/data" || fail "Sync blocked: possible secret in backup - see log"
+  # Shared memories (memory.sh) are committed too; scan them the same way.
+  scan_for_secrets "$REPO_DIR/memory" || fail "Sync blocked: possible secret in memory - see log"
   SCANNED=true
 }
 

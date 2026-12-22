@@ -191,12 +191,32 @@ Add any name under `sources`. Each tool gets its own `data/<name>/` folder. For 
 
 Backups can include settings files that hold API keys or tokens, so every sync checks two things before it pushes:
 
-- **Secret scan**: gitleaks scans `data/`. If it finds something, nothing is committed or pushed, and you get a notification. Remove the secret from the source file, or drop that file from the tool's `include` list. To turn the scan off, set `"secret_scan": false` in `config.json` (not recommended).
+- **Secret scan**: gitleaks scans `data/` and `memory/`. If it finds something, nothing is committed or pushed, and you get a notification. Remove the secret from the source file, or drop that file from the tool's `include` list. To turn the scan off, set `"secret_scan": false` in `config.json` (not recommended).
 - **Private repo**: for a GitHub remote, `gh` must confirm the backup repo is private. A public repo, or one whose visibility can't be confirmed, is never pushed to. Remotes outside GitHub skip this check.
 
 ### Changing the schedule
 
 Edit `schedule_hour` in `config.json`, then run `bash setup.sh` again to update the LaunchAgent.
+
+## Shared memory (preview)
+
+`memory.sh` keeps memories that every AI tool can share, as one small Markdown file per memory in the backup repo. Memories cascade, most specific first: inside a git repo a session reads that project's memories, then yours; anywhere else, home included, only yours.
+
+```bash
+bash memory.sh where                       # which level applies here
+bash memory.sh add "Keep commit messages short." --kind preference
+bash memory.sh add "This repo pins pnpm 9." --tool claude-code   # lands as pending
+bash memory.sh list                        # this repo's memories, then yours
+bash memory.sh list --pending              # include ones waiting for review
+bash memory.sh approve <id>                # or: retire <id>, show <id>
+```
+
+- **Where they live:** `memory/global/` for memories about you, `memory/projects/<repo-id>/` for one repo. The repo id comes from the `origin` URL, so every machine agrees on it. Nothing is written into the project repos themselves.
+- **Review:** memories you add yourself are active at once. Ones from AI tools land as pending and are hidden until you approve them.
+- **Duplicates:** the same text (ignoring case, spacing and end punctuation) is folded into the existing memory as a sighting instead of a new file. A project copy of one of your memories folds into yours.
+- **Guards:** each memory is scanned with gitleaks before it is saved, and holds one statement of at most 500 characters.
+
+This is the first slice of the M3 merge rules. Importing each tool's own memory files, finding near-duplicates and contradictions, and writing memories back into each tool come next.
 
 ## Notifications
 

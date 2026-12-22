@@ -776,6 +776,142 @@ assert_eq "setup pushed nothing to a public repo" "0" "$(remote_count "$SD_REMOT
 echo ""
 
 # ============================================================
+echo "--- 18. Shared Memory: Cascade, Duplicates, Review ---"
+# ============================================================
+
+MEM_STORE="$WORK_DIR/mem-store"
+MEM_HOME="$WORK_DIR/mem-home"
+mkdir -p "$MEM_STORE" "$MEM_HOME"
+export AISYNC_MACHINE_ID="m-test01"
+
+mem() {
+  AISYNCING_REPO_DIR="$MEM_STORE" bash "$REPO_DIR/memory.sh" "$@"
+}
+
+# Two project repos with remotes written in different URL forms
+make_repo() {
+  local dir="$1" remote="$2"
+  mkdir -p "$dir"
+  git -C "$dir" init -b main >/dev/null 2>&1
+  [ -n "$remote" ] && git -C "$dir" remote add origin "$remote"
+  return 0
+}
+PROJ_A="$WORK_DIR/proj-a"
+PROJ_B="$WORK_DIR/proj-b"
+make_repo "$PROJ_A" "git@github.com:Diego/Proj-A.git"
+make_repo "$PROJ_B" "https://github.com/diego/proj-b"
+mkdir -p "$PROJ_A/src/deep"
+
+# Level is decided by where the session runs
+WHERE_HOME=$(mem where --dir "$MEM_HOME")
+assert_contains "where: outside a repo is level you" "level: you" "$WHERE_HOME"
+assert_contains "where: outside a repo reads only global" "reads: global" "$WHERE_HOME"
+WHERE_A=$(mem where --dir "$PROJ_A/src/deep")
+assert_contains "where: subfolder of a repo is level project" "level: project" "$WHERE_A"
+assert_contains "where: ssh remote normalized to repo id" "repo_id: github.com-diego-proj-a" "$WHERE_A"
+assert_contains "where: project reads project then global" "reads: project:github.com-diego-proj-a > global" "$WHERE_A"
+assert_contains "where: https remote normalized the same way" "repo_id: github.com-diego-proj-b" "$(mem where --dir "$PROJ_B")"
+
+# Nested repo is its own project
+make_repo "$PROJ_A/vendor/inner" "https://github.com/other/inner.git"
+assert_contains "where: nested repo wins over outer repo" "repo_id: github.com-other-inner" "$(mem where --dir "$PROJ_A/vendor/inner")"
+
+# Repo with no remote falls back to its first commit
+NOREMOTE="$WORK_DIR/proj-noremote"
+make_repo "$NOREMOTE" ""
+git -C "$NOREMOTE" -c user.name=T -c user.email=t@example.com commit --allow-empty -m init >/dev/null 2>&1
+FIRST=$(git -C "$NOREMOTE" rev-list --max-parents=0 HEAD | cut -c1-12)
+assert_contains "where: no remote uses first commit" "repo_id: root-$FIRST" "$(mem where --dir "$NOREMOTE")"
+
+# Adding: yours are active at once, AI tools' wait for review
+OUT=$(mem add "Keep commit messages short." --kind preference --dir "$MEM_HOME")
+assert_contains "add: manual memory at home is active" "global active" "$OUT"
+GLOBAL_ID=$(echo "$OUT" | awk '{print $2}')
+assert_file_exists "add: stored under memory/global" "$MEM_STORE/memory/global/$GLOBAL_ID.md"
+assert_eq "add: id is a 26-char ULID" "26" "${#GLOBAL_ID}"
+assert_contains "add: trust you" "trust: you" "$(cat "$MEM_STORE/memory/global/$GLOBAL_ID.md")"
+
+OUT=$(mem add "Run tests with pnpm test, never npm test." --tool claude-code --origin "projects/x/memory/feedback_tests.md" --dir "$PROJ_A")
+assert_contains "add: AI tool memory in a repo is pending" "project:github.com-diego-proj-a pending" "$OUT"
+PNPM_ID=$(echo "$OUT" | awk '{print $2}')
+PNPM_FILE="$MEM_STORE/memory/projects/github.com-diego-proj-a/$PNPM_ID.md"
+assert_file_exists "add: stored under memory/projects/<repo-id>" "$PNPM_FILE"
+assert_contains "add: provenance tool" "source_tool: claude-code" "$(cat "$PNPM_FILE")"
+assert_contains "add: provenance machine" "source_machine: m-test01" "$(cat "$PNPM_FILE")"
+assert_contains "add: trust local" "trust: local" "$(cat "$PNPM_FILE")"
+
+OUT=$(mem add "Prefers dark mode." --tool chatgpt --dir "$MEM_HOME")
+assert_contains "add: cloud memory is pending" "global pending" "$OUT"
+CLOUD_FILE="$MEM_STORE/memory/global/$(echo "$OUT" | awk '{print $2}').md"
+assert_contains "add: trust cloud" "trust: cloud" "$(cat "$CLOUD_FILE")"
+
+# Exact duplicates fold instead of adding a file
+OUT=$(mem add "run tests with   pnpm test, never npm test" --tool codex --dir "$PROJ_A")
+assert_contains "dup: same text from another tool folds" "folded $PNPM_ID" "$OUT"
+assert_eq "dup: still one project memory" "1" "$(find "$MEM_STORE/memory/projects/github.com-diego-proj-a" -name '*.md' | wc -l | tr -d ' ')"
+assert_contains "dup: sighting recorded" "  - codex@m-test01" "$(cat "$PNPM_FILE")"
+assert_contains "dup: still pending, agreement adds no trust" "status: pending" "$(cat "$PNPM_FILE")"
+
+OUT=$(mem add "Keep commit messages short" --tool cursor --dir "$PROJ_B")
+assert_contains "dup: project copy of your memory folds into yours" "folded $GLOBAL_ID global" "$OUT"
+assert_file_not_exists "dup: no project folder created for the copy" "$MEM_STORE/memory/projects/github.com-diego-proj-b"
+
+# Reading: most specific first, approved only by default
+mem add "Use Tailwind for styling." --dir "$PROJ_A" >/dev/null
+LIST_A=$(mem list --dir "$PROJ_A")
+assert_eq "list: project memory comes first" "project" "$(echo "$LIST_A" | head -1 | cut -f1)"
+assert_eq "list: your memory comes after" "you" "$(echo "$LIST_A" | tail -1 | cut -f1)"
+assert_eq "list: pending hidden by default" "0" "$(echo "$LIST_A" | grep -c pnpm || true)"
+assert_contains "list --pending shows pending, labeled" "[pending]" "$(mem list --dir "$PROJ_A" --pending)"
+assert_eq "list: home never sees project memories" "0" "$(mem list --dir "$MEM_HOME" --pending | grep -c '^project' || true)"
+assert_eq "list: other repo never sees proj-a" "0" "$(mem list --dir "$PROJ_B" --pending | grep -c -e Tailwind -e pnpm || true)"
+
+# Review: approve and retire
+mem approve "$PNPM_ID" >/dev/null
+assert_contains "approve: becomes active" "status: active" "$(cat "$PNPM_FILE")"
+assert_contains "approve: trust becomes you" "trust: you" "$(cat "$PNPM_FILE")"
+assert_contains "approve: now listed" "pnpm test" "$(mem list --dir "$PROJ_A")"
+mem retire "$PNPM_ID" >/dev/null
+assert_eq "retire: no longer listed" "0" "$(mem list --dir "$PROJ_A" --pending | grep -c pnpm || true)"
+OUT=$(mem add "Run tests with pnpm test, never npm test." --tool codex --dir "$PROJ_A")
+assert_contains "retire: same text later is a new pending memory" "pending" "$OUT"
+
+# Expired memories drop out
+mem add "Node 18 until the upgrade." --valid-until 2000-01-01 --dir "$PROJ_A" >/dev/null
+assert_eq "valid_until: expired memory hidden" "0" "$(mem list --dir "$PROJ_A" | grep -c 'Node 18' || true)"
+
+# Guards
+STATUS=0
+mem add "token is FAKE_SECRET_abc123" --dir "$MEM_HOME" > "$WORK_DIR/mem-secret.log" 2>&1 || STATUS=$?
+assert_eq "secret: add refused" "3" "$STATUS"
+assert_eq "secret: nothing written" "0" "$(grep -rl FAKE_SECRET_ "$MEM_STORE/memory" | wc -l | tr -d ' ')"
+STATUS=0
+mem add "$(printf 'x%.0s' $(seq 1 501))" --dir "$MEM_HOME" > /dev/null 2>&1 || STATUS=$?
+assert_eq "size: over 500 characters refused" "2" "$STATUS"
+STATUS=0
+mem add "A rule" --kind gossip --dir "$MEM_HOME" > /dev/null 2>&1 || STATUS=$?
+assert_eq "kind: unknown kind refused" "2" "$STATUS"
+
+# A file left with git conflict markers is skipped, not shown
+CONFLICT="$MEM_STORE/memory/global/01CONFLICT0000000000000000.md"
+printf -- '---\nid: 01CONFLICT0000000000000000\nscope: global\nstatus: active\n---\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> other\n' > "$CONFLICT"
+assert_eq "conflict: file with markers left out" "0" "$(mem list --dir "$MEM_HOME" | grep -c CONFLICT || true)"
+rm -f "$CONFLICT"
+
+# sync.sh scans memory/ before committing
+new_workspace "mem-sync"
+run_sync "$WS" > "$WORK_DIR/memsync1.log" 2>&1
+mkdir -p "$WS/memory/global"
+echo "key FAKE_SECRET_zzz" > "$WS/memory/global/01HANDEDIT00000000000000000.md"
+STATUS=0
+run_sync "$WS" > "$WORK_DIR/memsync2.log" 2>&1 || STATUS=$?
+assert_eq "sync: secret in memory/ blocks the sync" "1" "$STATUS"
+assert_contains "sync: says it was memory" "possible secret in memory" "$(cat "$WORK_DIR/memsync2.log")"
+
+unset AISYNC_MACHINE_ID
+echo ""
+
+# ============================================================
 # Summary
 # ============================================================
 echo "==========================="
