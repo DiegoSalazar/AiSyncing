@@ -55,7 +55,10 @@ const outcomes: Record<Outcome, { heading: string; action: string }> = {
   'change-review': { heading: 'Changes to review', action: 'will ask you before applying it' },
   incoming: { heading: 'Incoming', action: "will receive the other device's version" },
   outgoing: { heading: 'Outgoing', action: "will send this device's version" },
-  'first-enrollment': { heading: 'First enrollment', action: 'will start syncing it' },
+  'first-enrollment': {
+    heading: 'First enrollment',
+    action: 'will ask you before syncing it for the first time',
+  },
   unavailable: {
     heading: 'Unavailable',
     action: 'will skip it for now and remove nothing',
@@ -98,7 +101,7 @@ function blockedCharacter(text: string): boolean {
     const code = text.charCodeAt(i);
     if (blockedRanges.some(([low, high]) => code >= low && code <= high)) return true;
   }
-  return false;
+  return !text.isWellFormed();
 }
 
 // Only a short relative path made of ordinary segments is shown. Absolute, home, drive and
@@ -124,7 +127,10 @@ function byDisplay(a: PreviewItem, b: PreviewItem): number {
 }
 
 function toItems(rows: readonly PreviewRow[]): PreviewItem[] {
-  const parsed = z.array(rowSchema).parse(rows);
+  const result = z.array(rowSchema).safeParse(rows);
+  // Schema errors may include untrusted field names, including private paths.
+  if (!result.success) throw new Error('Invalid sync preview input');
+  const parsed = result.data;
   const ids = new Set(parsed.map((row) => row.id));
   if (ids.size !== parsed.length) throw new Error('Duplicate preview item ID');
   return parsed
@@ -143,16 +149,26 @@ function describe(item: PreviewItem, repeated: ReadonlySet<string>): string {
 
 const files = (count: number) => `${String(count)} ${count === 1 ? 'file' : 'files'}`;
 
+function repeatedPaths(items: readonly PreviewItem[]): Set<string> {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { path } of items) {
+    if (path === null) continue;
+    if (seen.has(path)) repeated.add(path);
+    seen.add(path);
+  }
+  return repeated;
+}
+
 function renderText(summary: PreviewSummary): string {
   if (summary.total === 0) return 'Sync preview: no files selected. Nothing will change.\n';
-  const paths = summary.items.flatMap((item) => (item.path === null ? [] : [item.path]));
-  const repeated = new Set(paths.filter((path, i) => paths.indexOf(path) !== i));
+  const repeated = repeatedPaths(summary.items);
   const lines = [`Sync preview: ${files(summary.total)}. No files have been changed.`];
   for (const outcome of order) {
     const items = summary.items.filter((item) => item.outcome === outcome);
     if (items.length === 0) continue;
     lines.push('', `${outcomes[outcome].heading} (${String(items.length)})`);
-    lines.push(...items.map((item) => describe(item, repeated)));
+    for (const item of items) lines.push(describe(item, repeated));
   }
   if (summary.redacted > 0) {
     lines.push('', `Unsafe names hidden: ${String(summary.redacted)}.`);

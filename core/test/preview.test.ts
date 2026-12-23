@@ -33,7 +33,7 @@ Outgoing (1)
   notes/today.md: will send this device's version
 
 First enrollment (1)
-  skills/new/SKILL.md: will start syncing it
+  skills/new/SKILL.md: will ask you before syncing it for the first time
 
 Unavailable (1)
   mnt/offline.md: will skip it for now and remove nothing
@@ -175,6 +175,7 @@ describe('hostile display names', () => {
     ['a line separator', 'a\u2028b.md'],
     ['a bidi override', 'evil\u202Edm.exe'],
     ['a zero-width space', 'a\u200Bb.md'],
+    ['an unpaired surrogate', 'bad\ud800.md'],
     ['an empty name', ''],
     ['an overlong name', 'a'.repeat(513)],
   ] as const;
@@ -209,6 +210,7 @@ describe('hostile display names', () => {
 
 describe('rejected input', () => {
   it.each([
+    ['a private field name', { [`/home/${canary}`]: true }],
     ['file content', { content: canary }],
     ['a blob', { blob: canary }],
     ['a credential', { token: canary }],
