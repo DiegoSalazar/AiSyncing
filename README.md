@@ -93,7 +93,7 @@ sequenceDiagram
         G->>G: commit "sync(claude,codex): date time"
     end
     alt remote has history we don't (e.g. a repo made in the GitHub UI)
-        G->>G: merge, keeping the local copy on conflict
+        G->>G: merge clean changes, stopping on conflict
     end
     alt ahead of origin (new commit, or an earlier push that failed)
         S->>H: gh confirms the repo is private, or the run stops
@@ -166,14 +166,14 @@ aisync handoffs                                   # list open notes
 
 In practice you ask the agent: "save a hand-off with aisync". It fills in the template (goal, where it stands, decisions, next steps, open questions, key facts and links) and pipes it to `aisync handoff`. In the next tool you say "resume with aisync", and it runs `aisync resume` and shows you the note.
 
-- **Which notes:** inside a git repo you see notes for that repo plus notes that name no repo. Outside a repo, or with `--all`, you see every open note. `--id` picks one, and `--peek` shows a note without marking it.
+- **Which notes:** the current repo sees only its own notes. Outside a repo you see unscoped notes. Use `--all` for an explicit cross-project search, even with an ID. `--id` picks one, and `--peek` shows a note without marking it.
 - **Expiry:** notes expire after 7 days and stop showing.
 - **Safety:** gitleaks scans each note before it's saved, and a note with a possible secret is refused. Notes are pushed only to a repo confirmed private. `resume` frames the note as another tool's notes, not instructions, so the agent checks with you before acting on it.
 - **Offline:** if the push fails, the note stays committed on this computer and the next daily sync pushes it.
 
 ### Session-start hook
 
-Claude Code, Codex and Gemini CLI can run `aisync hook session-start` when a session starts. If an open note matches the repo, the agent gets one line naming it and offers to resume. It reads only local notes, prints nothing when none is open, and never blocks a session.
+Claude Code, Codex and Gemini CLI can run `aisync hook session-start` when a session starts. If an open note matches the repo, the agent gets a count without any note text and offers to resume. It reads only local notes, prints nothing when none is open, and never blocks a session.
 
 Claude Code, in `~/.claude/settings.json`:
 
@@ -231,12 +231,34 @@ Add any name under `sources`. Each tool gets its own `data/<name>/` folder. For 
 
 Backups can include settings files that hold API keys or tokens, so every sync checks two things before it pushes:
 
-- **Secret scan**: gitleaks scans `data/`. If it finds something, nothing is committed or pushed, and you get a notification. Remove the secret from the source file, or drop that file from the tool's `include` list. To turn the scan off, set `"secret_scan": false` in `config.json` (not recommended).
-- **Private repo**: for a GitHub remote, `gh` must confirm the backup repo is private. A public repo, or one whose visibility can't be confirmed, is never pushed to. Remotes outside GitHub skip this check.
+- **Secret scan**: gitleaks scans the staged tree and outgoing Git history. Sync stages only config.json, data/, memory/ and handoffs/. Keep unrelated files unstaged. If it finds something, nothing is committed or pushed, and you get a notification. Remove the secret from the source file, or drop that file from the tool's `include` list. To turn the scan off, set `"secret_scan": false` in `config.json` (not recommended).
+- **Private repo**: for a GitHub remote, `gh` must confirm the backup repo is private. A public repo, or one whose visibility can't be confirmed, is never pushed to. Only a single push destination is supported. Absolute local directories are allowed for offline backups. Other network remotes are refused.
 
 ### Changing the schedule
 
 Edit `schedule_hour` in `config.json`, then run `bash setup.sh` again to update the LaunchAgent.
+
+## Shared memory (preview)
+
+`memory.sh` keeps memories that every AI tool can share, as one small Markdown file per memory in the backup repo. Memories cascade, most specific first: inside a git repo a session reads that project's memories, then yours; anywhere else, home included, only yours.
+
+```bash
+bash memory.sh where                       # which level applies here
+bash memory.sh add "Keep commit messages short." --kind preference
+bash memory.sh add "This repo pins pnpm 9." --tool claude-code   # lands as pending
+bash memory.sh list                        # this repo's memories, then yours
+bash memory.sh list --pending              # include ones waiting for review
+bash memory.sh approve <id>                # or: retire <id>, show <id>
+```
+
+- **Where they live:** `memory/global/` for memories about you, `memory/projects/<repo-id>/` for one repo. The repo id comes from the `origin` URL, so every machine agrees on it. Nothing is written into the project repos themselves.
+- **Review:** memories you add yourself are active at once. Ones from AI tools land as pending and are hidden until you approve them.
+- **Duplicates:** the same text (ignoring case, spacing and end punctuation) is folded into the existing memory as a sighting instead of a new file. A project copy of one of your memories folds into yours.
+- **Guards:** each memory is scanned with gitleaks before it is saved, and holds one statement of at most 500 characters.
+
+Use `--local` for a memory that must stay on this device. These records live under the backup repository’s Git metadata and are excluded from backup and recovery. An initialized backup repository is required.
+
+This is the first slice of the M3 merge rules. Importing each tool's own memory files, finding near-duplicates and contradictions, and writing memories back into each tool come next.
 
 ## Notifications
 

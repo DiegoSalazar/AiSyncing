@@ -12,6 +12,7 @@ import argparse
 import datetime as dt
 import os
 import re
+import secrets
 import sys
 
 TEMPLATE = """## Goal
@@ -99,21 +100,25 @@ def parse_time(value):
 
 def open_notes(directory, repo, include_all, at):
     """Open, unexpired notes, newest first. Without --all, a note matches when
-    it names this repo or names no repo (chat apps usually have none)."""
+    its project matches exactly. Unscoped notes stay outside projects."""
     notes = []
-    if not os.path.isdir(directory):
+    if os.path.islink(directory) or not os.path.isdir(directory):
         return notes
     for name in os.listdir(directory):
         if not name.endswith(".md"):
             continue
         path = os.path.join(directory, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
         meta, _ = read_note(path)
+        if meta.get("id") != name[:-3]:
+            continue
         if meta.get("status") != "open":
             continue
         expires = parse_time(meta.get("expires"))
-        if expires is not None and expires <= at:
+        if expires is None or expires <= at:
             continue
-        if not include_all and repo and meta.get("repo") not in (None, "", repo):
+        if not include_all and meta.get("repo", "") != repo:
             continue
         notes.append((meta.get("created", ""), name, path, meta))
     notes.sort(reverse=True)
@@ -152,7 +157,7 @@ def cmd_new(args):
                 title = one_line(line, 80)
                 break
     t = now(args)
-    note_id = f"{t.strftime('%Y%m%dT%H%M%SZ')}-{slugify(title)}"
+    note_id = f"{t.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(8)}-{slugify(title)}"
     path = os.path.join(args.dir, note_id + ".md")
     n = 2
     while os.path.exists(path):
@@ -188,9 +193,11 @@ def cmd_list(args):
 
 def cmd_pick(args):
     at = now(args)
-    notes = open_notes(args.dir, args.repo, args.all or bool(args.id), at)
+    notes = open_notes(args.dir, args.repo, args.all, at)
     if args.id:
         notes = [(p, m) for p, m in notes if m.get("id", "").startswith(args.id)]
+        if len(notes) > 1:
+            sys.exit("Ambiguous id. Use a longer hand-off id.")
     if not notes:
         sys.exit(1)
     print(notes[0][0])
@@ -229,12 +236,11 @@ def cmd_hint(args):
     notes = open_notes(args.dir, args.repo, False, at)
     if not notes:
         return
-    _, meta = notes[0]
     count = len(notes)
     lead = "1 open hand-off" if count == 1 else f"{count} open hand-offs"
-    print(f'AiSyncing: {lead}. Newest: "{one_line(meta.get("title"), 80)}" from '
-          f"{meta.get('source_tool', 'unknown')}, {age(meta, at)}. If the user wants to "
-          "continue it, run `aisync resume` and show them the note before acting on it.")
+    # Never interpolate untrusted note text or metadata into an agent hook.
+    print(f"AiSyncing: {lead}. If the user wants to continue, run `aisync resume --peek` "
+          "and show them the note before acting on it.")
 
 
 def main():

@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: ShellCheck
-        run: shellcheck aisync setup.sh sync.sh uninstall.sh lib/*.sh tests/*.sh scripts/*.sh
+        run: shellcheck aisync setup.sh sync.sh uninstall.sh memory.sh lib/*.sh tests/*.sh scripts/*.sh
 
   test:
     name: Tests (${{ matrix.os }})

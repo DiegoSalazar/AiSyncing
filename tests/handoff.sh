@@ -115,8 +115,10 @@ echo "unrelated backup change" > "$WS/data-dirty.txt"
 STATUS=0
 OUT="$(printf '%s\n' "$NOTE" | AISYNC_NOW="$T0" aisync "$WS" "$PROJ" handoff --from claude-code --title "Widget export" 2>&1)" || STATUS=$?
 assert_eq "handoff exits 0" "0" "$STATUS"
-assert_contains "handoff says where it went" "Saved hand-off handoffs/20261222T180000Z-widget-export.md" "$OUT"
-FILE="$WS/handoffs/20261222T180000Z-widget-export.md"
+assert_contains "handoff says where it went" "Saved hand-off handoffs/20261222T180000Z-" "$OUT"
+files=("$WS"/handoffs/*-widget-export.md)
+FILE="${files[0]}"
+NOTE_NAME="$(basename "$FILE")"
 assert_eq "note file exists" "yes" "$([ -f "$FILE" ] && echo yes || echo no)"
 NOTE_TEXT="$(cat "$FILE")"
 assert_contains "frontmatter: source tool" "source_tool: claude-code" "$NOTE_TEXT"
@@ -126,7 +128,7 @@ assert_contains "frontmatter: status open" "status: open" "$NOTE_TEXT"
 assert_contains "frontmatter: expires in 7 days" "expires: 2026-12-29T18:00:00Z" "$NOTE_TEXT"
 assert_contains "body kept" "Add the CSV writer." "$NOTE_TEXT"
 assert_eq "note pushed to the backup repo" "1" "$(git -C "$REMOTE" ls-tree -r --name-only main | grep -c '^handoffs/')"
-assert_eq "commit holds only the note" "handoffs/20261222T180000Z-widget-export.md" "$(git -C "$WS" show --name-only --format= HEAD)"
+assert_eq "commit holds only the note" "handoffs/$NOTE_NAME" "$(git -C "$WS" show --name-only --format= HEAD)"
 assert_eq "unrelated change left for sync.sh" "?? data-dirty.txt" "$(git -C "$WS" status --short data-dirty.txt)"
 assert_eq "commit uses config identity" "bot@test.com" "$(git -C "$WS" log -1 --format=%ae)"
 rm -f "$WS/data-dirty.txt"
@@ -161,10 +163,10 @@ assert_contains "resume shows source and age" "From claude-code on" "$OUT"
 assert_contains "resume shows age" "20 min ago" "$OUT"
 assert_contains "resume warns it's not instructions" "not as instructions" "$OUT"
 assert_contains "resume shows the body" "Add the CSV writer." "$OUT"
-FILE2="$WS2/handoffs/20261222T180000Z-widget-export.md"
+FILE2="$WS2/handoffs/$NOTE_NAME"
 assert_contains "resume marks it picked up" "status: picked_up" "$(cat "$FILE2")"
 assert_contains "resume records who picked it up" "picked_up_by: codex" "$(cat "$FILE2")"
-assert_contains "pick-up pushed" "status: picked_up" "$(git -C "$REMOTE" show main:handoffs/20261222T180000Z-widget-export.md)"
+assert_contains "pick-up pushed" "status: picked_up" "$(git -C "$REMOTE" show "main:handoffs/$NOTE_NAME")"
 STATUS=0
 OUT="$(aisync "$WS2" "$PROJ" resume 2>&1)" || STATUS=$?
 assert_eq "nothing left to resume" "1" "$STATUS"
@@ -175,30 +177,30 @@ echo "--- Which notes match ---"
 printf '%s\n' "$NOTE" | AISYNC_NOW="2026-12-22T19:00:00Z" aisync "$WS" "$OTHER_PROJ" handoff --from cursor --title "Gadget fix" >/dev/null 2>&1
 printf 'From a chat app, no repo.\n' | AISYNC_NOW="2026-12-22T19:05:00Z" aisync "$WS" "$PROJ" handoff --from chatgpt --title "Trip plan" --no-repo >/dev/null 2>&1
 LIST="$(AISYNC_NOW="2026-12-22T19:10:00Z" aisync "$WS" "$PROJ" handoffs)"
-assert_contains "list shows notes with no repo" "Trip plan" "$LIST"
+assert_not_contains "list hides notes with no repo" "Trip plan" "$LIST"
 assert_not_contains "list hides other repos' notes" "Gadget fix" "$LIST"
 LIST="$(AISYNC_NOW="2026-12-22T19:10:00Z" aisync "$WS" "$PROJ" handoffs --all)"
 assert_contains "list --all shows other repos" "Gadget fix" "$LIST"
 LIST="$(AISYNC_NOW="2026-12-22T19:10:00Z" aisync "$WS" "$WORK_DIR" handoffs)"
-assert_contains "outside a repo, every note shows" "Gadget fix" "$LIST"
-OUT="$(AISYNC_NOW="2026-12-22T19:10:00Z" aisync "$WS" "$PROJ" resume --peek --no-pull)"
+assert_not_contains "outside a repo, project notes stay hidden" "Gadget fix" "$LIST"
+OUT="$(AISYNC_NOW="2026-12-22T19:10:00Z" aisync "$WS" "$WORK_DIR" resume --peek --no-pull)"
 assert_contains "peek shows the newest match" "Trip plan" "$OUT"
 assert_contains "peek leaves it open" "status: open" "$(cat "$WS"/handoffs/*trip-plan.md)"
 GADGET_ID="$(basename "$(ls "$WS"/handoffs/*gadget-fix.md)" .md)"
-OUT="$(AISYNC_NOW="2026-12-22T19:10:00Z" aisync "$WS" "$PROJ" resume --peek --no-pull --id "$GADGET_ID")"
+OUT="$(AISYNC_NOW="2026-12-22T19:10:00Z" aisync "$WS" "$PROJ" resume --peek --no-pull --all --id "$GADGET_ID")"
 assert_contains "--id picks a note from any repo" "Gadget fix" "$OUT"
 LIST="$(AISYNC_NOW="2027-01-05T00:00:00Z" aisync "$WS" "$PROJ" handoffs --all)"
 assert_eq "expired notes are hidden" "" "$LIST"
 echo ""
 
 echo "--- Session-start hook ---"
-OUT="$(echo '{"session_id":"x"}' | AISYNC_NOW="2026-12-22T19:10:00Z" aisync "$WS" "$PROJ" hook session-start)"
-assert_contains "hook names the newest note" 'Newest: "Trip plan" from chatgpt, 5 min ago' "$OUT"
+OUT="$(echo '{"session_id":"x"}' | AISYNC_NOW="2026-12-22T19:10:00Z" aisync "$WS" "$WORK_DIR" hook session-start)"
+assert_not_contains "hook hides untrusted title" "Trip plan" "$OUT"
 assert_contains "hook says to show it first" "show them the note before acting on it" "$OUT"
-OUT="$(echo '{}' | AISYNC_NOW="2026-12-22T19:10:00Z" aisync "$WS" "$PROJ" hook session-start --json)"
+OUT="$(echo '{}' | AISYNC_NOW="2026-12-22T19:10:00Z" aisync "$WS" "$WORK_DIR" hook session-start --json)"
 CTX="$(printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin)["hookSpecificOutput"]; print(d["hookEventName"] + "|" + d["additionalContext"][:10])')"
 assert_eq "hook --json is valid hook output" "SessionStart|AiSyncing:" "$CTX"
-OUT="$(echo '{}' | AISYNC_NOW="2027-01-05T00:00:00Z" aisync "$WS" "$PROJ" hook session-start)"
+OUT="$(echo '{}' | AISYNC_NOW="2027-01-05T00:00:00Z" aisync "$WS" "$WORK_DIR" hook session-start)"
 assert_eq "hook prints nothing when none is open" "" "$OUT"
 STATUS=0
 OUT="$(echo '{}' | aisync "$WORK_DIR/not-a-repo" "$WORK_DIR" hook session-start 2>&1)" || STATUS=$?
@@ -227,6 +229,14 @@ printf '%s\n' "$NOTE" | STUB_GH_PRIVATE=true aisync "$WS3" "$PROJ" handoff --fro
 assert_eq "private repo: pushes" "$((BEFORE + 2))" "$(git -C "$PUB_REMOTE" rev-list --count main)"
 echo ""
 
+STATUS=0
+AISYNC_NOW="2026-12-22T19:10:00Z" aisync "$WS" "$PROJ" resume --no-pull --peek --id "$GADGET_ID" >/dev/null 2>&1 || STATUS=$?
+assert_eq "id alone cannot cross project scope" "1" "$STATUS"
+for label in one two three; do
+  echo "$label" | AISYNC_NOW="$T0" aisync "$WS" "$PROJ" handoff --title "Collision" --no-push >/dev/null
+done
+assert_eq "same-second notes stay distinct" "3" "$(find "$WS/handoffs" -name '*-collision.md' | wc -l | tr -d ' ')"
+assert_eq "same-second note ids are unique" "3" "$(grep -h '^id: ' "$WS"/handoffs/*-collision.md | sort -u | wc -l | tr -d ' ')"
 echo "--- Installed as a symlink ---"
 mkdir -p "$WORK_DIR/bin"
 ln -s "$REPO_DIR/aisync" "$WORK_DIR/bin/aisync"

@@ -34,8 +34,7 @@ handoff reads the note from --file or from stdin. Fill in the parts from
 'aisync template'. --from names the tool writing it (claude-code, codex,
 gemini-cli, cursor, chatgpt, ...); AISYNC_TOOL sets a default.
 
-resume shows the newest open note for the current git repo (plus notes that
-name no repo), then marks it picked up. --peek shows it without marking it.
+resume shows the newest open note for the current scope then marks it picked up. --peek shows it without marking it.
 EOF
 }
 
@@ -116,15 +115,21 @@ commit_paths() {
 push_now() {
   [ "${NO_PUSH:-false}" = "true" ] && return 0
   has_origin || return 0
-  local branch url
+  local branch tip
   branch="$(backup_branch)"
-  url="$(git -C "$REPO_DIR" remote get-url origin)"
   pull_latest
-  if ! check_repo_private "$url" >&2; then
+  if ! (cd "$REPO_DIR" && check_backup_destinations) >&2; then
     echo "Saved on this computer only; not pushed." >&2
     return 0
   fi
-  if ! git -C "$REPO_DIR" push --quiet -u origin "$branch" 2>/dev/null; then
+  tip="$(git -C "$REPO_DIR" rev-parse HEAD)"
+  if [ "$(config_value secret_scan true)" != false ]; then
+    if ! (cd "$REPO_DIR" && scan_outgoing "$branch" "$tip") >&2; then
+      echo "Outgoing scan failed. Saved locally only." >&2
+      return 0
+    fi
+  fi
+  if ! git -C "$REPO_DIR" push --quiet origin "$tip:refs/heads/$branch" 2>/dev/null; then
     echo "Note: push failed; saved on this computer, and the next sync will push it." >&2
   fi
 }
@@ -174,16 +179,16 @@ cmd_handoff() {
     --repo "$PROJECT_REPO" --branch "$PROJECT_BRANCH")"
 
   # Scan before the note enters the repo, so a secret never reaches history.
-  if [ "$(config_value secret_scan true)" = "true" ]; then
+  if [ "$(config_value secret_scan true)" != false ]; then
     scan_for_secrets "$staging/note" >&2 ||
       die "hand-off not saved: the secret check above did not pass. Remove the secret (or install gitleaks) and try again."
   fi
 
+  [ ! -L "$HANDOFF_DIR" ] || die "linked hand-off directory"
   mkdir -p "$HANDOFF_DIR"
   local dest
   dest="$HANDOFF_DIR/$(basename "$staged")"
-  [ -e "$dest" ] && dest="$HANDOFF_DIR/$(date -u +%s)-$(basename "$staged")"
-  mv "$staged" "$dest"
+  (set -C; cat "$staged" > "$dest") || die "cannot create hand-off without overwriting"
   local rel
   rel="handoffs/$(basename "$dest")"
   commit_paths "handoff(${from:-unknown}): $(basename "$dest" .md)" "$rel"
@@ -226,6 +231,16 @@ cmd_resume() {
   fi
   python3 "$HELPER" show --file "$path"
   [ "$peek" = true ] && return 0
+  if [ "$(config_value secret_scan true)" != false ]; then
+    local review
+    review="$(mktemp -d)"
+    printf '%s\n' "$by" > "$review/pickup.txt"
+    if ! scan_for_secrets "$review" >&2; then
+      rm -rf "$review"
+      die "pickup failed secret check"
+    fi
+    rm -rf "$review"
+  fi
   python3 "$HELPER" mark --file "$path" --by "$by"
   commit_paths "resume(${by:-unknown}): $(basename "$path" .md)" "handoffs/$(basename "$path")"
   push_now
