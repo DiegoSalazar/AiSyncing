@@ -93,7 +93,7 @@ sequenceDiagram
         G->>G: commit "sync(claude,codex): date time"
     end
     alt remote has history we don't (e.g. a repo made in the GitHub UI)
-        G->>G: merge, keeping the local copy on conflict
+        G->>G: merge clean changes, stopping on conflict
     end
     alt ahead of origin (new commit, or an earlier push that failed)
         S->>H: gh confirms the repo is private, or the run stops
@@ -191,8 +191,8 @@ Add any name under `sources`. Each tool gets its own `data/<name>/` folder. For 
 
 Backups can include settings files that hold API keys or tokens, so every sync checks two things before it pushes:
 
-- **Secret scan**: gitleaks scans `data/`. If it finds something, nothing is committed or pushed, and you get a notification. Remove the secret from the source file, or drop that file from the tool's `include` list. To turn the scan off, set `"secret_scan": false` in `config.json` (not recommended).
-- **Private repo**: for a GitHub remote, `gh` must confirm the backup repo is private. A public repo, or one whose visibility can't be confirmed, is never pushed to. Remotes outside GitHub skip this check.
+- **Secret scan**: gitleaks scans the staged tree and outgoing Git history. Sync stages only config.json, data/, memory/ and handoffs/. Keep unrelated files unstaged. If it finds something, nothing is committed or pushed, and you get a notification. Remove the secret from the source file, or drop that file from the tool's `include` list. To turn the scan off, set `"secret_scan": false` in `config.json` (not recommended).
+- **Private repo**: for a GitHub remote, `gh` must confirm the backup repo is private. A public repo, or one whose visibility can't be confirmed, is never pushed to. Only a single push destination is supported. Absolute local directories are allowed for offline backups. Other network remotes are refused.
 
 ### Changing the schedule
 

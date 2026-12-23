@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -46,7 +46,6 @@ jobs:
 
   coverage:
     name: Coverage
-    # kcov ships in Ubuntu 22.04's archive; newer images may not carry it.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4

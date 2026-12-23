@@ -79,6 +79,11 @@ mkdir -p "$STUB_BIN"
 cat > "$STUB_BIN/gitleaks" <<'STUB'
 #!/usr/bin/env bash
 [ "${1:-}" = "dir" ] && [ "${2:-}" = "--help" ] && exit 0
+if [ "$1" = git ]; then
+  [ "$2" = --help ] && exit 0
+  [ -z "$STUB_BLOCK_HISTORY" ] || exit 1
+  exit 0
+fi
 for arg in "$@"; do
   if [ -d "$arg" ] && grep -rqF FAKE_SECRET_ "$arg"; then
     echo "leaks found: 1"
@@ -646,7 +651,8 @@ MINI_BIN="$WORK_DIR/mini-bin"
 mkdir -p "$MINI_BIN"
 for tool in bash sh env git python3 rsync mktemp rm mkdir cat date dirname sed grep tr wc cp ls; do
   # Look tools up in the system dirs so wrappers earlier on PATH aren't linked
-  ln -sf "$(PATH=/usr/bin:/bin:/usr/local/bin command -v "$tool")" "$MINI_BIN/$tool"
+  resolved="$(PATH=/usr/bin:/bin:/usr/local/bin command -v "$tool" || command -v "$tool")"
+  ln -sf "$resolved" "$MINI_BIN/$tool"
 done
 
 new_workspace "noleaks"
@@ -776,6 +782,35 @@ assert_eq "setup pushed nothing to a public repo" "0" "$(remote_count "$SD_REMOT
 echo ""
 
 # ============================================================
+# Protect retries, alternate push destinations and unrelated private files.
+new_workspace "guardrails"
+echo "stay here" > "$WS/private.txt"
+echo "stay here" > "$WS/config.json.bak"
+STATUS=0
+STUB_BLOCK_HISTORY=yes run_sync "$WS" > "$WORK_DIR/history.log" 2>&1 || STATUS=$?
+assert_eq "history scan failure stops push" "1" "$STATUS"
+assert_eq "history scan failure leaves remote empty" "0" "$(remote_count "$WS_REMOTE")"
+assert_eq "unrelated files and old config are never staged" "" "$(git -C "$WS" ls-files -- private.txt config.json.bak)"
+git -C "$WS" remote set-url --push origin https://github.com/tester/alternate.git
+git -C "$WS" config http.proxy http://127.0.0.1:9
+STATUS=0
+STUB_GH_PRIVATE=false run_sync "$WS" > "$WORK_DIR/pushurl.log" 2>&1 || STATUS=$?
+assert_eq "alternate public push URL rejected" "1" "$STATUS"
+assert_contains "checks effective push URL" "tester/alternate is public" "$(cat "$WORK_DIR/pushurl.log")"
+
+new_workspace "conflict"
+run_sync "$WS" > "$WORK_DIR/first.log" 2>&1
+git clone -q "$WS_REMOTE" "$WORK_DIR/second"
+echo "edited elsewhere" > "$WORK_DIR/second/data/claude/CLAUDE.md"
+git -C "$WORK_DIR/second" -c user.name=Bot -c user.email=bot@x commit -qam "second laptop"
+git -C "$WORK_DIR/second" push -q origin main
+echo "edited here" > "$WS_SRC/CLAUDE.md"
+STATUS=0
+run_sync "$WS" > "$WORK_DIR/conflict.log" 2>&1 || STATUS=$?
+assert_eq "conflict requires manual review" "1" "$STATUS"
+assert_eq "remote edit survives" "edited elsewhere" "$(git -C "$WS_REMOTE" show main:data/claude/CLAUDE.md)"
+assert_eq "local edit survives" "edited here" "$(git -C "$WS" show HEAD:data/claude/CLAUDE.md)"
+
 # Summary
 # ============================================================
 echo "==========================="

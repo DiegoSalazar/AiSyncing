@@ -8,21 +8,21 @@
 # Prints "owner/repo" for a GitHub remote URL, or nothing for any other remote.
 github_slug() {
   local url="$1"
-  if [[ "$url" =~ ^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([^/]+)/([^/]+)$ ]]; then
+  if [[ "$url" =~ ^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)/?$ ]]; then
     local repo="${BASH_REMATCH[3]%.git}"
     echo "${BASH_REMATCH[2]}/$repo"
   fi
 }
 
 # Succeeds only if the backup repo is confirmed private on GitHub.
-# Remotes that are not on GitHub (a local path, GitLab, ...) are skipped with a
-# message, since there is no visibility API to ask.
+# Absolute local directories are supported for offline backups and tests.
 check_repo_private() {
   local url="$1" slug visibility
   slug="$(github_slug "$url")"
   if [ -z "$slug" ]; then
-    echo "Backup remote is not on GitHub ($url); skipping the private-repo check."
-    return 0
+    if [[ "$url" == /* && -d "$url" ]]; then return 0; fi
+    echo "Error: expected a private GitHub repo or an absolute local directory." >&2
+    return 1
   fi
   if ! visibility="$(gh repo view "$slug" --json isPrivate -q .isPrivate 2>/dev/null)"; then
     echo "Error: could not confirm that $slug is private (is gh installed and logged in?). Not pushing."
@@ -56,4 +56,32 @@ scan_for_secrets() {
     echo "Remove the secret from the source file, or drop that file from the source's include list in config.json."
     return 1
   }
+}
+
+# Check both configured and effective destinations. Git can push somewhere
+# different from its fetch URL via pushurl, pushInsteadOf or multiple URLs.
+check_backup_destinations() {
+  local configured actual
+  configured="$(git config --get remote.origin.url)" || return 1
+  check_repo_private "$configured" || return 1
+  actual="$(git remote get-url --push --all origin)" || return 1
+  if [[ "$actual" == *$'\n'* ]]; then
+    echo "Error: multiple backup push destinations are not supported." >&2
+    return 1
+  fi
+  [ "$actual" = "$configured" ] || check_repo_private "$actual"
+}
+
+# The working tree may be clean even though a previously unpushed commit
+# contains a secret. Check the range that will be sent, including merge diffs.
+scan_outgoing() {
+  local branch="$1" tip="$2" range="$2"
+  if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+    range="refs/remotes/origin/$branch..$tip"
+  fi
+  if gitleaks git --help >/dev/null 2>&1; then
+    gitleaks git --log-opts="-m $range" --redact --no-banner .
+  else
+    gitleaks detect --log-opts="-m $range" --redact --no-banner --source .
+  fi
 }
