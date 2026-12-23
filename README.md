@@ -18,6 +18,12 @@ Daily, versioned, private backups of the memories, instructions, skills, agents 
 
 ---
 
+## Offline sync prototype
+
+The [TypeScript core](core/README.md) demonstrates an offline edit conflict, explicit resolution, a fresh-device restore and a scoped handoff. Run `npm ci --ignore-scripts` and `npm run demo` inside `core/` with Node 24. The demo uses synthetic data. It does not change the daily backup or install any agents.
+
+See the [architecture](core/ARCHITECTURE.md) for the proposed device, mobile, MCP, recovery and self-hosted services.
+
 ## Why this exists
 
 Every AI coding tool now keeps state that gets more valuable with use:
