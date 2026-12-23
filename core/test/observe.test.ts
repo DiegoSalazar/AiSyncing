@@ -83,6 +83,15 @@ describe('confirmed absence and unavailable sources', () => {
     expect(inspect('docs/gone/deeper/missing.md')).toEqual({ value: null, reason: 'absent' });
   });
 
+  it('refuses a symlink above the selected root', () => {
+    const alias = join(base, 'alias');
+    symlinkSync(root, alias);
+    const at = join(alias, 'docs');
+    expect(inspectFile(request('notes.md', 'eligible', at))).toEqual(
+      unavailable('root-unavailable'),
+    );
+  });
+
   it('never reports deletion for a missing, file or symlinked root', () => {
     symlinkSync(root, join(base, 'link'));
     for (const at of [join(base, 'unmounted'), notes(), join(base, 'link')]) {
@@ -134,6 +143,8 @@ describe('inputs skipped before filesystem access', () => {
     ['a trailing slash', null, 'docs/'],
     ['an empty path', null, ''],
     ['a NUL byte', null, 'docs/notes.md\0.txt'],
+    ['a backslash', null, 'docs\\file.md'],
+    ['unpaired surrogate', null, 'docs/\ud800.md'],
     ['a relative root', 'root', 'docs/notes.md'],
     ['a root with traversal', '/tmp/../tmp', 'notes.md'],
     ['the filesystem root', '/', 'etc/hosts'],
@@ -180,7 +191,9 @@ describe('fault injection', () => {
     });
     expect([inspect('docs/notes.md', fs), open]).toEqual([unavailable('inaccessible'), 0]);
   });
+});
 
+describe('read stability', () => {
   it('reports a concurrent edit during the read as unstable', () => {
     const fs = faults({
       read: (descriptor, buffer) => {
@@ -192,12 +205,32 @@ describe('fault injection', () => {
     expect(inspect('docs/notes.md', fs)).toEqual(unavailable('unstable'));
   });
 
+  it('stops when more bytes arrive than the original size', () => {
+    let reads = 0;
+    const read = () => (++reads === 1 ? text.length + 1 : 0);
+    expect(inspect('docs/notes.md', faults({ read }))).toEqual(unavailable('unstable'));
+    expect(reads).toBe(1);
+  });
+
   it('reports a short read as unstable', () => {
     expect(inspect('docs/notes.md', faults({ read: () => 0 }))).toEqual(unavailable('unstable'));
   });
 });
 
 describe('identity rechecks', () => {
+  it('does not confirm absence if the file appears during inspection', () => {
+    const target = join(root, 'created.md');
+    const lstat = (path: string) => {
+      try {
+        return nodeFileSystem.lstat(path);
+      } catch (error) {
+        writeFileSync(target, text);
+        throw error;
+      }
+    };
+    expect(inspect('created.md', faults({ lstat }))).toEqual(unavailable('unstable'));
+  });
+
   it('reports a file swapped between lstat and open as unstable', () => {
     const open = (path: string) => {
       renameSync(path, `${path}.old`);
@@ -219,7 +252,9 @@ describe('identity rechecks', () => {
     });
     expect(inspect('docs/notes.md', remove)).toEqual(unavailable('unstable'));
   });
+});
 
+describe('parent identity rechecks', () => {
   it.each([
     ['present', 'docs/notes.md'],
     ['absent', 'docs/missing.md'],

@@ -55,31 +55,36 @@ const requestSchema = z.strictObject({
 });
 
 class Unavailable extends Error {
-  constructor(readonly reason: ObservationReason) {
+  readonly reason: ObservationReason;
+
+  constructor(reason: ObservationReason) {
     super(reason);
+    this.reason = reason;
   }
 }
 
 interface Located {
   directories: string[];
+  rootDepth: number;
   file: string;
 }
 
 function cleanSegments(path: string): string[] | null {
+  if (!path.isWellFormed() || path.includes('\\')) return null;
   const segments = path.split('/');
   const clean = segments.every((s) => s !== '' && s !== '.' && s !== '..' && !s.includes('\0'));
   return clean ? segments : null;
 }
 
-// The root and each parent directory, then the file itself, as absolute POSIX paths.
+// Include ancestors of the selected root so lstat cannot silently traverse a symlink there.
 function locate(root: string, path: string): Located | null {
   const rootSegments = root.startsWith('/') ? cleanSegments(root.slice(1)) : null;
   const pathSegments = path.startsWith('/') ? null : cleanSegments(path);
   if (!rootSegments || !pathSegments) return null;
   const all = [...rootSegments, ...pathSegments];
   const prefix = (count: number) => `/${all.slice(0, count).join('/')}`;
-  const directories = pathSegments.map((_, i) => prefix(rootSegments.length + i));
-  return { directories, file: prefix(all.length) };
+  const directories = all.slice(0, -1).map((_, i) => prefix(i + 1));
+  return { directories, rootDepth: rootSegments.length, file: prefix(all.length) };
 }
 
 function lstatOrMissing(fs: ObserverFileSystem, path: string): BigIntStats | null {
@@ -102,13 +107,13 @@ function directoryIdentity(stats: BigIntStats, isRoot: boolean): string {
 }
 
 // Identities of the root and existing parents. Stops at the first missing parent.
-function verifyDirectories(fs: ObserverFileSystem, directories: readonly string[]): string[] {
+function verifyDirectories(fs: ObserverFileSystem, { directories, rootDepth }: Located): string[] {
   const identities: string[] = [];
   for (const [index, directory] of directories.entries()) {
     const stats = lstatOrMissing(fs, directory);
-    if (!stats && index === 0) throw new Unavailable('root-unavailable');
+    if (!stats && index < rootDepth) throw new Unavailable('root-unavailable');
     if (!stats) return [...identities, 'missing'];
-    identities.push(directoryIdentity(stats, index === 0));
+    identities.push(directoryIdentity(stats, index < rootDepth));
   }
   return identities;
 }
@@ -124,6 +129,7 @@ function readFile(fs: ObserverFileSystem, file: string, seen: BigIntStats): File
     for (let count = fs.read(descriptor, buffer); count > 0; count = fs.read(descriptor, buffer)) {
       hash.update(buffer.subarray(0, count));
       total += BigInt(count);
+      if (total > opened.size) throw new Unavailable('unstable');
     }
     const unchanged = signature(fs.fstat(descriptor)) === signature(opened);
     if (total !== opened.size || !unchanged) throw new Unavailable('unstable');
@@ -134,16 +140,21 @@ function readFile(fs: ObserverFileSystem, file: string, seen: BigIntStats): File
   }
 }
 
-function observeLocated(fs: ObserverFileSystem, { directories, file }: Located): Observation {
-  const before = verifyDirectories(fs, directories);
+function observeLocated(fs: ObserverFileSystem, location: Located): Observation {
+  const { file } = location;
+  const before = verifyDirectories(fs, location);
   const stable = (value: Observation) => {
-    const after = verifyDirectories(fs, directories);
+    const after = verifyDirectories(fs, location);
     if (after.join('/') !== before.join('/')) throw new Unavailable('unstable');
     return value;
   };
   if (before.at(-1) === 'missing') return stable({ value: null, reason: 'absent' });
   const seen = lstatOrMissing(fs, file);
-  if (!seen) return stable({ value: null, reason: 'absent' });
+  if (!seen) {
+    const absent = stable({ value: null, reason: 'absent' });
+    if (lstatOrMissing(fs, file)) throw new Unavailable('unstable');
+    return absent;
+  }
   if (seen.isSymbolicLink()) throw new Unavailable('symlink');
   if (!seen.isFile()) throw new Unavailable('not-regular');
   const value = readFile(fs, file, seen);
