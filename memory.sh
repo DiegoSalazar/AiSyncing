@@ -34,6 +34,8 @@ secret_scan_enabled() {
 import json, sys
 with open(sys.argv[1]) as f:
     v = json.load(f).get('secret_scan', True)
+if not isinstance(v, bool):
+    sys.exit('Invalid secret_scan value')
 print('true' if v else 'false')
 " "$config"
 }
@@ -42,7 +44,9 @@ print('true' if v else 'false')
 # in the store, the git history or a search index.
 check_text_for_secrets() {
   local text="$1" tmp status=0
-  [ "$(secret_scan_enabled)" = "true" ] || return 0
+  local scanning
+  scanning="$(secret_scan_enabled)" || return 3
+  [ "$scanning" = "false" ] && return 0
   if ! command -v gitleaks >/dev/null 2>&1; then
     echo "Error: gitleaks is not installed, so this memory can't be checked for secrets. Not saved." >&2
     echo "Install it with: brew install gitleaks (or set \"secret_scan\": false in config.json)" >&2
@@ -63,7 +67,8 @@ command="${1:-}"
 case "$command" in
   add)
     [ $# -ge 2 ] || { echo "Usage: memory.sh add \"text\" [options]" >&2; exit 2; }
-    check_text_for_secrets "$2" || exit $?
+    # Options can precede the text. Check every argument, including provenance.
+    check_text_for_secrets "$(printf '%s\n' "$@")" || exit $?
     memory_py "$@"
     ;;
   list | where | approve | retire | show)

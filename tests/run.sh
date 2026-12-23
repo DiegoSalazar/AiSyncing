@@ -79,6 +79,11 @@ mkdir -p "$STUB_BIN"
 cat > "$STUB_BIN/gitleaks" <<'STUB'
 #!/usr/bin/env bash
 [ "${1:-}" = "dir" ] && [ "${2:-}" = "--help" ] && exit 0
+if [ "$1" = git ]; then
+  [ "$2" = --help ] && exit 0
+  [ -z "$STUB_BLOCK_HISTORY" ] || exit 1
+  exit 0
+fi
 for arg in "$@"; do
   if [ -d "$arg" ] && grep -rqF FAKE_SECRET_ "$arg"; then
     echo "leaks found: 1"
@@ -646,7 +651,8 @@ MINI_BIN="$WORK_DIR/mini-bin"
 mkdir -p "$MINI_BIN"
 for tool in bash sh env git python3 rsync mktemp rm mkdir cat date dirname sed grep tr wc cp ls; do
   # Look tools up in the system dirs so wrappers earlier on PATH aren't linked
-  ln -sf "$(PATH=/usr/bin:/bin:/usr/local/bin command -v "$tool")" "$MINI_BIN/$tool"
+  resolved="$(PATH=/usr/bin:/bin:/usr/local/bin command -v "$tool" || command -v "$tool")"
+  ln -sf "$resolved" "$MINI_BIN/$tool"
 done
 
 new_workspace "noleaks"
@@ -912,6 +918,51 @@ unset AISYNC_MACHINE_ID
 echo ""
 
 # ============================================================
+STATUS=0
+mem add --tool codex "FAKE_SECRET_late" --dir "$MEM_HOME" >/dev/null 2>&1 || STATUS=$?
+assert_eq "option order cannot skip secret check" "3" "$STATUS"
+STATUS=0
+mem add "invalid scope" --scope project:../other >/dev/null 2>&1 || STATUS=$?
+assert_eq "reject invalid scope" "2" "$STATUS"
+new_workspace "private-memory"
+MEM_STORE="$WS"
+LOCAL_ID=$(mem add "Private local note" --scope global --local | awk '{print $2}')
+assert_contains "local memory available" "Private local note" "$(mem list --dir "$MEM_HOME")"
+assert_contains "local record inspectable" "sync: local" "$(mem show "$LOCAL_ID")"
+run_sync "$WS" > "$WORK_DIR/local.log" 2>&1
+assert_eq "local memory never enters the remote tree" "" "$(git -C "$WS_REMOTE" ls-tree -r --name-only main -- memory/)"
+mem retire "$LOCAL_ID" >/dev/null
+assert_eq "retired local memory hidden" "" "$(mem list --dir "$MEM_HOME")"
+
+# Protect retries, alternate push destinations and unrelated private files.
+new_workspace "guardrails"
+echo "stay here" > "$WS/private.txt"
+echo "stay here" > "$WS/config.json.bak"
+STATUS=0
+STUB_BLOCK_HISTORY=yes run_sync "$WS" > "$WORK_DIR/history.log" 2>&1 || STATUS=$?
+assert_eq "history scan failure stops push" "1" "$STATUS"
+assert_eq "history scan failure leaves remote empty" "0" "$(remote_count "$WS_REMOTE")"
+assert_eq "unrelated files and old config are never staged" "" "$(git -C "$WS" ls-files -- private.txt config.json.bak)"
+git -C "$WS" remote set-url --push origin https://github.com/tester/alternate.git
+git -C "$WS" config http.proxy http://127.0.0.1:9
+STATUS=0
+STUB_GH_PRIVATE=false run_sync "$WS" > "$WORK_DIR/pushurl.log" 2>&1 || STATUS=$?
+assert_eq "alternate public push URL rejected" "1" "$STATUS"
+assert_contains "checks effective push URL" "tester/alternate is public" "$(cat "$WORK_DIR/pushurl.log")"
+
+new_workspace "conflict"
+run_sync "$WS" > "$WORK_DIR/first.log" 2>&1
+git clone -q "$WS_REMOTE" "$WORK_DIR/second"
+echo "edited elsewhere" > "$WORK_DIR/second/data/claude/CLAUDE.md"
+git -C "$WORK_DIR/second" -c user.name=Bot -c user.email=bot@x commit -qam "second laptop"
+git -C "$WORK_DIR/second" push -q origin main
+echo "edited here" > "$WS_SRC/CLAUDE.md"
+STATUS=0
+run_sync "$WS" > "$WORK_DIR/conflict.log" 2>&1 || STATUS=$?
+assert_eq "conflict requires manual review" "1" "$STATUS"
+assert_eq "remote edit survives" "edited elsewhere" "$(git -C "$WS_REMOTE" show main:data/claude/CLAUDE.md)"
+assert_eq "local edit survives" "edited here" "$(git -C "$WS" show HEAD:data/claude/CLAUDE.md)"
+
 # Summary
 # ============================================================
 echo "==========================="

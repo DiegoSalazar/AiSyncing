@@ -255,11 +255,10 @@ if git -C "$SCRIPT_DIR" rev-parse --verify --quiet origin/main >/dev/null 2>&1; 
   git -C "$SCRIPT_DIR" branch --set-upstream-to=origin/main main >/dev/null 2>&1 || true
 
   # A repo created in the GitHub UI has its own initial commit, so the histories
-  # are unrelated and a plain push can never fast-forward. Merge it, keeping
-  # local content on conflict: the local copy is the backup.
+  # are unrelated and a plain push can never fast-forward. Merge it, stopping on conflicting edits.
   if ! git -C "$SCRIPT_DIR" merge-base --is-ancestor origin/main HEAD 2>/dev/null; then
-    echo "Existing history on origin/main; merging (local content wins)..."
-    if ! git -C "$SCRIPT_DIR" merge --allow-unrelated-histories -X ours --no-edit origin/main; then
+    echo "Existing history on origin/main; merging clean changes only..."
+    if ! git -C "$SCRIPT_DIR" merge --allow-unrelated-histories --no-edit origin/main; then
       git -C "$SCRIPT_DIR" merge --abort 2>/dev/null || true
       echo "Error: could not merge origin/main automatically." >&2
       echo "Resolve it, then run: bash $SCRIPT_DIR/sync.sh" >&2
@@ -274,6 +273,7 @@ if ! bash "$SCRIPT_DIR/sync.sh"; then
   echo ""
   echo "The initial backup did not complete. Fix the error above, then run:"
   echo "  bash $SCRIPT_DIR/sync.sh"
+  exit 1
 fi
 
 echo ""

@@ -50,6 +50,10 @@ GIT_NAME="$(read_config git_user_name)"
 GIT_EMAIL="$(read_config git_email)"
 COMMITS_URL="$(read_config commits_url)"
 SECRET_SCAN="$(read_config_default secret_scan true)"
+case "$SECRET_SCAN" in
+  true|false) ;;
+  *) echo "Invalid secret_scan value" >&2; exit 1 ;;
+esac
 
 # Ensure SSH agent is reachable in LaunchAgent context
 if [ -z "${SSH_AUTH_SOCK:-}" ]; then
@@ -93,12 +97,16 @@ print('\n'.join(rules))
 
 # Sync each enabled source
 SOURCES=$(python3 -c "
-import json, sys, os
+import json, sys, os, re
 with open(sys.argv[1]) as f:
     c = json.load(f)
 for name, src in c.get('sources', {}).items():
     if src.get('enabled', False):
+        if not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]*', name):
+            sys.exit('Invalid backup source name')
         d = os.path.expanduser(src['source_dir'])
+        if any(c in d for c in ('|', chr(10), chr(13))):
+            sys.exit('Invalid source directory')
         inc = json.dumps(src.get('include', []))
         print(name + '|' + d + '|' + inc)
 " "$CONFIG")
@@ -115,6 +123,10 @@ while IFS='|' read -r name source_dir includes_json; do
   fi
 
   dest="$REPO_DIR/data/$name"
+  if [ -L "$REPO_DIR/data" ] || [ -L "$dest" ]; then
+    echo "Refusing symlinked backup directory" >&2
+    exit 1
+  fi
   mkdir -p "$dest"
 
   # Generate filter from include list
@@ -127,7 +139,9 @@ while IFS='|' read -r name source_dir includes_json; do
     SYNCED=$((SYNCED + 1))
     SYNCED_NAMES+=("$name")
   else
-    echo "Warning: rsync failed for $name"
+    rm -f "$filter_file"
+    echo "Error: rsync failed for $name. Nothing published." >&2
+    exit 1
   fi
 
   rm -f "$filter_file"
@@ -145,7 +159,10 @@ cd "$REPO_DIR"
 git config --local user.email "$GIT_EMAIL"
 git config --local user.name "$GIT_NAME"
 
-BRANCH="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo main)"
+BRANCH="$(git symbolic-ref --quiet --short HEAD)" || {
+  echo "Refusing sync on a detached HEAD" >&2
+  exit 1
+}
 
 # Fetch first. "No file changes" does not mean "nothing to push": a previous
 # run may have failed to push, and returning early here would strand those
@@ -160,23 +177,41 @@ fail() {
   exit 1
 }
 
-# Scan before anything is committed, so a secret never enters history.
-SCANNED=false
-scan_once() {
-  [ "$SECRET_SCAN" = "true" ] || return 0
-  [ "$SCANNED" = "true" ] && return 0
-  scan_for_secrets "$REPO_DIR/data" || fail "Sync blocked: possible secret in backup - see log"
-  # Shared memories (memory.sh) are committed too; scan them the same way.
-  scan_for_secrets "$REPO_DIR/memory" || fail "Sync blocked: possible secret in memory - see log"
-  SCANNED=true
-}
+# Only enroll known backup paths. Leave unrelated files and config.json.bak alone.
+git diff --cached --quiet || fail "Review existing staged changes before sync"
+paths=(config.json data)
+for group in memory handoffs; do
+  if [ -L "$group" ]; then fail "Refusing symlinked backup path"; fi
+  if [ -e "$group" ] || [ -n "$(git ls-files -- "$group")" ]; then
+    paths+=("$group")
+  fi
+done
+
+# Prepare a private index so a rejected scan cannot leave secrets staged.
+stage_backup() (
+  local temp
+  temp="$(mktemp -d)" || exit 1
+  trap 'rm -rf "$temp"' EXIT
+  export GIT_INDEX_FILE="$temp/index"
+  if git rev-parse --verify --quiet HEAD >/dev/null; then
+    git read-tree HEAD || exit 1
+  fi
+  git add -A -- "$@" || exit 1
+  if git diff --cached --quiet; then exit 0; fi
+  if [ "$SECRET_SCAN" = true ]; then
+    mkdir "$temp/tree" || exit 1
+    git checkout-index --all --prefix="$temp/tree/" || exit 1
+    scan_for_secrets "$temp/tree" || exit 1
+  fi
+  git commit --quiet -m "$COMMIT_MSG" || exit 1
+)
 
 COMMITTED=false
-if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
-  scan_once
-  git add -A
-  COMMIT_MSG="sync($SOURCES_LABEL): $(date '+%Y-%m-%d %H:%M:%S')"
-  git commit --quiet -m "$COMMIT_MSG"
+BEFORE="$(git rev-parse --verify --quiet HEAD || true)"
+COMMIT_MSG="sync($SOURCES_LABEL): $(date '+%Y-%m-%d %H:%M:%S')"
+stage_backup "${paths[@]}" || fail "Sync blocked: possible secret in memory or backup, or staging failed"
+if [ "$BEFORE" != "$(git rev-parse --verify HEAD)" ]; then
+  git reset --quiet HEAD -- "${paths[@]}" || fail "Could not refresh backup index"
   COMMITTED=true
 fi
 
@@ -189,7 +224,7 @@ fi
 
 if [ "$COMMITTED" = false ] && [ "$AHEAD" -eq 0 ]; then
   if [ "$BEHIND" -gt 0 ]; then
-    git merge --ff-only "origin/$BRANCH" >/dev/null 2>&1 || true
+    git merge --ff-only "origin/$BRANCH" || fail "Could not fast-forward backup"
   fi
   notify "AI Syncing" "Nothing changed - already up to date" "$COMMITS_URL"
   echo "Nothing changed."
@@ -198,11 +233,11 @@ fi
 
 # A backup repo created in the GitHub UI starts with its own commit, so the two
 # histories are unrelated and a plain push can never fast-forward. Merge it,
-# keeping local content on conflict: the local copy is the backup.
+# stopping on conflicting edits.
 if [ "$AHEAD" -gt 0 ] && git rev-parse --verify --quiet "origin/$BRANCH" >/dev/null; then
   if ! git merge-base --is-ancestor "origin/$BRANCH" HEAD 2>/dev/null; then
     echo "Remote has commits we do not have; merging before push..."
-    if ! git merge --allow-unrelated-histories -X ours --no-edit "origin/$BRANCH"; then
+    if ! git merge --allow-unrelated-histories --no-edit "origin/$BRANCH"; then
       git merge --abort 2>/dev/null || true
       notify "AI Syncing Failed" "Cannot merge origin/$BRANCH - resolve manually"
       echo "Error: could not merge origin/$BRANCH automatically." >&2
@@ -214,11 +249,14 @@ fi
 
 # Commits left from an earlier failed push are scanned too, and nothing goes
 # to a repo that isn't confirmed private.
-scan_once
-check_repo_private "$(git config --get remote.origin.url)" ||
+check_backup_destinations ||
   fail "Sync blocked: backup repo is not confirmed private - see log"
 
-if git push -u origin "$BRANCH"; then
+TIP="$(git rev-parse --verify HEAD)"
+if [ "$SECRET_SCAN" = true ]; then
+  scan_outgoing "$BRANCH" "$TIP" || fail "Outgoing history scan failed"
+fi
+if git push origin "$TIP:refs/heads/$BRANCH"; then
   notify "AI Syncing" "Pushed: ${COMMIT_MSG:-up to date}" "$COMMITS_URL"
 else
   notify "AI Syncing Failed" "Push failed - check connection or logs"

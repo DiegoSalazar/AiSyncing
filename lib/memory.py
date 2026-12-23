@@ -23,6 +23,7 @@ import socket
 import subprocess
 import sys
 import time
+import tempfile
 from datetime import datetime, timezone
 
 MAX_BODY = 500
@@ -140,10 +141,31 @@ def scope_value(level, repo_id):
     return "global" if level == "you" else "project:" + repo_id
 
 
+def local_store(store):
+    # Git never stages its private administration directory. Fail closed for
+    # uninitialized stores rather than leaving local-only data in the worktree.
+    root = _git(store, "rev-parse", "--show-toplevel")
+    if not root or os.path.realpath(root) != os.path.realpath(store):
+        raise MemoryError_("--local needs an initialized backup repository")
+    private = _git(store, "rev-parse", "--absolute-git-dir")
+    if not private or os.path.islink(os.path.join(private, "aisync-local")):
+        raise MemoryError_("no safe local memory directory")
+    return os.path.join(private, "aisync-local")
+
+
+def stores(store):
+    yield store
+    if os.path.exists(os.path.join(store, ".git")):
+        yield local_store(store)
+
+
 def scope_dir(store, scope):
     if scope == "global":
         return os.path.join(store, "memory", "global")
-    return os.path.join(store, "memory", "projects", scope.split(":", 1)[1])
+    repo_id = scope.split(":", 1)[1]
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,199}", repo_id):
+        raise MemoryError_("invalid project id")
+    return os.path.join(store, "memory", "projects", repo_id)
 
 
 def cascade(level, repo_id):
@@ -199,12 +221,16 @@ def parse(text):
 def load_scope(store, scope):
     folder = scope_dir(store, scope)
     entries = []
+    if os.path.realpath(folder) != os.path.join(os.path.realpath(store), os.path.relpath(folder, store)):
+        raise MemoryError_("refusing linked memory directory")
     if not os.path.isdir(folder):
         return entries
     for name in sorted(os.listdir(folder)):
         if not name.endswith(".md"):
             continue
         path = os.path.join(folder, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
         if "\n<<<<<<< " in "\n" + text or "\n>>>>>>> " in text:
@@ -217,17 +243,23 @@ def load_scope(store, scope):
 
 def write(path, meta, body):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                     dir=os.path.dirname(path), delete=False) as handle:
         handle.write(render(meta, body))
-    os.replace(tmp, path)
+    os.replace(handle.name, path)
 
 
 def find(store, memory_id):
-    base = os.path.join(store, "memory")
-    for folder, _dirs, files in os.walk(base):
-        if memory_id + ".md" in files:
+    for root in stores(store):
+        base = os.path.join(root, "memory")
+        if os.path.islink(base):
+            raise MemoryError_("refusing linked memory directory")
+        for folder, _dirs, files in os.walk(base):
+            if memory_id + ".md" not in files:
+                continue
             path = os.path.join(folder, memory_id + ".md")
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
             with open(path, encoding="utf-8") as handle:
                 meta, body = parse(handle.read())
             return path, meta, body
@@ -250,7 +282,7 @@ def find_duplicate(store, scopes, digest):
         for path, meta, body in load_scope(store, scope):
             if meta.get("content_hash") != digest:
                 continue
-            if meta.get("status") in ("retired", "superseded"):
+            if meta.get("status") not in ("pending", "active") or _expired(meta, now_iso()[:10]):
                 continue
             return path, meta, body
     return None
@@ -276,6 +308,16 @@ def cmd_add(args):
         level, repo_id, _root = resolve_scope(args.dir)
         scope = scope_value(level, repo_id)
 
+    if args.local:
+        args.store = local_store(args.store)
+    if any(len(value.splitlines()) > 1 or value != value.strip()
+           for value in (args.tool, args.origin or "", args.valid_until or "", machine_id())):
+        raise MemoryError_("expected single-line metadata")
+    if args.valid_until:
+        try:
+            datetime.strptime(args.valid_until, "%Y-%m-%d")
+        except ValueError as exc:
+            raise MemoryError_("invalid expiration date") from exc
     digest = content_hash(text)
     stamp = now_iso()
     sighting = "%s@%s %s" % (args.tool, machine_id(), stamp)
@@ -334,7 +376,7 @@ def cmd_list(args):
     rows = []
     for rank, scope in enumerate(scopes):
         label = "you" if scope == "global" else "project"
-        entries = [e for e in load_scope(args.store, scope)
+        entries = [e for root in stores(args.store) for e in load_scope(root, scope)
                    if e[1].get("status") in wanted and not _expired(e[1], today)]
         entries.sort(key=lambda e: e[1].get("updated_at") or "", reverse=True)
         for _path, meta, body in entries:
