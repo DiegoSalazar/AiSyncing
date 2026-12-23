@@ -68,27 +68,38 @@ jobs:
           kcov \
             --include-path="$GITHUB_WORKSPACE" \
             --exclude-path="$GITHUB_WORKSPACE/tests" \
-            coverage \
-            bash tests/run.sh
+            "$GITHUB_WORKSPACE/coverage" \
+            tests/run.sh
 
       - name: Coverage summary
         run: |
           python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
-          import json, os, pathlib
-          report = json.loads(pathlib.Path("coverage/kcov-merged/coverage.json").read_text())
-          print(f"## Line coverage: {report['percent_covered']}%\n")
-          print("| Script | Covered | Lines | % |")
-          print("|---|---|---|---|")
-          for f in sorted(report["files"], key=lambda f: f["file"]):
-              name = os.path.relpath(f["file"], os.environ["GITHUB_WORKSPACE"])
-              print(f"| `{name}` | {f['covered_lines']} | {f['total_lines']} | {f['percent_covered']} |")
+          import pathlib, shutil
+          from xml.etree import ElementTree
+          root = pathlib.Path("coverage")
+          reports = sorted(root.rglob("cobertura.xml"))
+          if not reports:
+              raise SystemExit("kcov produced no Cobertura report")
+          report = next((p for p in reports if p.parent.name == "kcov-merged"), reports[0])
+          coverage = ElementTree.parse(report).getroot()
+          files = coverage.findall(".//class")
+          if not files:
+              raise SystemExit("No instrumented source files")
+          print("## Shell line coverage")
+          print("| Script | Lines hit | Lines measured |")
+          print("|---|---:|---:|")
+          for item in files:
+              lines = item.findall("./lines/line")
+              hits = sum(int(line.get("hits", "0")) > 0 for line in lines)
+              print(f"| {item.get('filename')} | {hits} | {len(lines)} |")
+          shutil.copyfile(report, "coverage/summary.xml")
           EOF
           cat "$GITHUB_STEP_SUMMARY"
 
       - name: Upload to Codecov
         uses: codecov/codecov-action@v5
         with:
-          files: coverage/kcov-merged/cobertura.xml
+          files: coverage/summary.xml
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
