@@ -69,6 +69,7 @@ describe('mapPaths rejects unsafe and unmapped input', () => {
     ['escape character', '/home/ada/code/atlas/\u001b[31ma.md'],
     ['delete character', '/home/ada/code/atlas/a\u007f.md'],
     ['empty string', ''],
+    ['unpaired surrogate', '/home/ada/code/atlas/\ud800.md'],
   ])('blocks %s as unsafe', (_, input) => {
     expect(mapPaths(laptopA, [input])).toEqual([{ status: 'blocked', input, reason: 'unsafe' }]);
   });
@@ -108,6 +109,22 @@ describe('mapPaths with duplicate and overlapping roots', () => {
   });
 });
 
+describe('scope isolation on the destination', () => {
+  it.each([
+    ['', 'notes.md'],
+    ['/Work', 'Work/a.md'],
+    ['/Work', 'work/a.md'],
+    ['/Work', 'Work'],
+    ['/café', 'cafe\u0301/a.md'],
+  ])('blocks competing root %s for %s in both directions', (suffix, path) => {
+    const roots = [atlasA, { ...workA, root: atlasA.root + suffix }];
+    const blocked = { status: 'blocked', reason: 'ambiguous' };
+    const input = atlasA.root + '/' + path;
+    expect(mapPaths(roots, [input])).toEqual([{ ...blocked, input }]);
+    expect(resolveKey(key(atlasA, path), roots)).toEqual(blocked);
+  });
+});
+
 describe('mapPaths collisions', () => {
   it.each([
     ['case', 'README.md', 'readme.md'],
@@ -115,6 +132,7 @@ describe('mapPaths collisions', () => {
     ['case and normalization together', 'CAF\u00c9.md', 'cafe\u0301.md'],
     ['a special case fold', 'stra\u00dfe.md', 'STRASSE.md'],
     ['a directory prefix', 'Docs/a.md', 'docs/b.md'],
+    ['a file used as a directory', 'docs', 'docs/b.md'],
   ])('blocks every path in a %s collision', (_, one, two) => {
     const inputs = [`${atlasA.root}/${one}`, `${atlasA.root}/${two}`, `${atlasA.root}/other.md`];
     const results = mapPaths(laptopA, inputs);

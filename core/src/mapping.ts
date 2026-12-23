@@ -47,7 +47,7 @@ function unsafeText(text: string): boolean {
     const code = text.charCodeAt(i);
     if (code < 0x20 || code === 0x7f || code === 0x5c) return true;
   }
-  return false;
+  return !text.isWellFormed();
 }
 
 function segmentsOf(path: string): string[] | null {
@@ -84,14 +84,25 @@ function contains(root: readonly string[], path: readonly string[]): boolean {
   return path.length > root.length && root.every((segment, i) => path[i] === segment);
 }
 
+// A destination must have one owner even on case- or normalization-insensitive volumes.
+// An exact match to another root is a directory, never an eligible file.
+function ambiguous(owner: Entry, segments: string[], entries: readonly Entry[]): boolean {
+  const path = segments.map(fold);
+  return (
+    owner.shared ||
+    entries.some(
+      (other) => other !== owner && other.segments.every((segment, i) => fold(segment) === path[i]),
+    )
+  );
+}
+
 // Nested or repeated roots never pick the longest prefix. More than one owner blocks the file.
 function mapOne(input: string, entries: readonly Entry[]): Mapping {
   const segments = absolute(input);
   if (!segments) return { status: 'blocked', input, reason: 'unsafe' };
-  const owners = entries.filter((e) => contains(e.segments, segments));
-  const [owner] = owners;
+  const owner = entries.find((e) => contains(e.segments, segments));
   if (!owner) return { status: 'blocked', input, reason: 'unmapped' };
-  if (owners.length > 1 || owner.shared) return { status: 'blocked', input, reason: 'ambiguous' };
+  if (ambiguous(owner, segments, entries)) return { status: 'blocked', input, reason: 'ambiguous' };
   const path = segments.slice(owner.segments.length).join('/');
   return { status: 'mapped', input, key: { ...owner.owner, path } };
 }
@@ -105,7 +116,8 @@ function prefixes(key: FileKey): [string, string][] {
   const segments = key.path.split('/');
   return segments.map((_, i) => {
     const prefix = segments.slice(0, i + 1).join('/');
-    return [`${tuple(key)}/${fold(prefix)}`, prefix];
+    const spelling = i === segments.length - 1 ? prefix : `${prefix}/`;
+    return [`${tuple(key)}/${fold(prefix)}`, spelling];
   });
 }
 
@@ -139,10 +151,12 @@ export function mapPaths(roots: readonly RootMapping[], paths: readonly string[]
 // Resolve a key against this device's selected roots without checking that the file exists.
 export function resolveKey(key: FileKey, roots: readonly RootMapping[]): Resolution {
   const parsed = keySchema.parse(key);
-  if (!relative(parsed.path)) return { status: 'blocked', reason: 'unsafe' };
-  const owners = prepare(roots).filter((e) => tuple(e.owner) === tuple(parsed));
-  const [owner] = owners;
+  const relativePath = relative(parsed.path);
+  if (!relativePath) return { status: 'blocked', reason: 'unsafe' };
+  const entries = prepare(roots);
+  const owner = entries.find((e) => tuple(e.owner) === tuple(parsed));
   if (!owner) return { status: 'blocked', reason: 'unmapped' };
-  if (owners.length > 1) return { status: 'blocked', reason: 'ambiguous' };
-  return { status: 'resolved', path: `/${[...owner.segments, parsed.path].join('/')}` };
+  const segments = [...owner.segments, ...relativePath];
+  if (ambiguous(owner, segments, entries)) return { status: 'blocked', reason: 'ambiguous' };
+  return { status: 'resolved', path: `/${segments.join('/')}` };
 }
