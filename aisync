@@ -1,0 +1,304 @@
+#!/usr/bin/env bash
+# aisync: hand off what you're doing in one AI tool and resume it in another,
+# on this computer or any other that syncs the same backup repo.
+#
+#   aisync template                  print the parts a hand-off note has
+#   aisync handoff [options] < note  save a note, commit it, push it
+#   aisync resume [options]          pull, show the newest open note, mark it picked up
+#   aisync handoffs [--all]          list open notes
+#   aisync hook session-start        one line of context for a session-start hook
+#
+# Notes live in handoffs/ in the private backup repo, next to data/.
+set -euo pipefail
+
+SELF="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$0")"
+SCRIPT_DIR="$(dirname "$SELF")"
+REPO_DIR="${AISYNCING_REPO_DIR:-$SCRIPT_DIR}"
+HANDOFF_DIR="$REPO_DIR/handoffs"
+HELPER="$SCRIPT_DIR/lib/handoff.py"
+CONFIG="$REPO_DIR/config.json"
+
+# shellcheck source=lib/safety.sh
+source "$SCRIPT_DIR/lib/safety.sh"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  aisync template
+  aisync handoff [--from TOOL] [--title TITLE] [--file NOTE.md] [--repo NAME | --no-repo] [--no-push]
+  aisync resume [--by TOOL] [--id ID] [--all] [--peek] [--repo NAME] [--no-pull] [--no-push]
+  aisync handoffs [--all] [--repo NAME]
+  aisync hook session-start [--json]
+
+handoff reads the note from --file or from stdin. Fill in the parts from
+'aisync template'. --from names the tool writing it (claude-code, codex,
+gemini-cli, cursor, chatgpt, ...); AISYNC_TOOL sets a default.
+
+resume shows the newest open note for the current scope then marks it picked up. --peek shows it without marking it.
+EOF
+}
+
+die() { echo "Error: $*" >&2; exit 1; }
+
+# Top-level config value or a default (config.json is optional for hand-offs).
+config_value() {
+  [ -f "$CONFIG" ] || { echo "$2"; return 0; }
+  python3 -c "
+import json, sys
+with open(sys.argv[1]) as f:
+    v = json.load(f).get(sys.argv[2])
+if v is None:
+    v = sys.argv[3]
+print(('true' if v else 'false') if isinstance(v, bool) else v)
+" "$CONFIG" "$1" "$2"
+}
+
+require_backup_repo() {
+  git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1 ||
+    die "$REPO_DIR is not a git repo. Run setup.sh first."
+}
+
+# The user's project: GitHub owner/repo when it has one, else the folder name.
+PROJECT_REPO=""
+PROJECT_BRANCH=""
+detect_project() {
+  local top url
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
+  url="$(git -C "$top" remote get-url origin 2>/dev/null || true)"
+  PROJECT_REPO="$(github_slug "$url")"
+  [ -n "$PROJECT_REPO" ] || PROJECT_REPO="$(basename "$top")"
+  PROJECT_BRANCH="$(git -C "$top" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+}
+
+backup_branch() {
+  git -C "$REPO_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || echo main
+}
+
+has_origin() {
+  git -C "$REPO_DIR" remote get-url origin >/dev/null 2>&1
+}
+
+# Bring in notes saved on other computers. Never fatal: on any trouble, carry
+# on with the notes already here.
+pull_latest() {
+  has_origin || return 0
+  local branch
+  branch="$(backup_branch)"
+  git -C "$REPO_DIR" fetch --quiet origin "$branch" 2>/dev/null || {
+    echo "Note: could not reach the backup repo; showing hand-offs on this computer only." >&2
+    return 0
+  }
+  git -C "$REPO_DIR" rev-parse --verify --quiet "origin/$branch" >/dev/null || return 0
+  git -C "$REPO_DIR" merge-base --is-ancestor "origin/$branch" HEAD 2>/dev/null && return 0
+  if ! git -C "$REPO_DIR" merge --quiet --no-edit "origin/$branch" >/dev/null 2>&1; then
+    git -C "$REPO_DIR" merge --abort 2>/dev/null || true
+    echo "Note: could not merge the backup repo's latest changes; showing hand-offs on this computer only." >&2
+  fi
+}
+
+# Commit only the given paths, so unrelated backup changes stay for sync.sh.
+commit_paths() {
+  local message="$1"
+  shift
+  local name email
+  name="$(config_value git_user_name "")"
+  email="$(config_value git_email "")"
+  local -a identity=()
+  [ -n "$name" ] && identity+=(-c "user.name=$name")
+  [ -n "$email" ] && identity+=(-c "user.email=$email")
+  git -C "$REPO_DIR" add -- "$@"
+  git -C "$REPO_DIR" ${identity[@]+"${identity[@]}"} commit --quiet -m "$message" -- "$@"
+}
+
+# Push now if we can. A failed push is not fatal: the commit stays local and
+# the next sync.sh run pushes it.
+push_now() {
+  [ "${NO_PUSH:-false}" = "true" ] && return 0
+  has_origin || return 0
+  local branch tip
+  branch="$(backup_branch)"
+  pull_latest
+  if ! (cd "$REPO_DIR" && check_backup_destinations) >&2; then
+    echo "Saved on this computer only; not pushed." >&2
+    return 0
+  fi
+  tip="$(git -C "$REPO_DIR" rev-parse HEAD)"
+  if [ "$(config_value secret_scan true)" != false ]; then
+    if ! (cd "$REPO_DIR" && scan_outgoing "$branch" "$tip") >&2; then
+      echo "Outgoing scan failed. Saved locally only." >&2
+      return 0
+    fi
+  fi
+  if ! git -C "$REPO_DIR" push --quiet origin "$tip:refs/heads/$branch" 2>/dev/null; then
+    echo "Note: push failed; saved on this computer, and the next sync will push it." >&2
+  fi
+}
+
+cmd_template() {
+  python3 "$HELPER" template
+}
+
+cmd_handoff() {
+  local from="${AISYNC_TOOL:-}" title="" file="" repo_set=false repo="" no_repo=false
+  NO_PUSH=false
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --from) from="${2:-}"; shift 2 ;;
+      --title) title="${2:-}"; shift 2 ;;
+      --file) file="${2:-}"; shift 2 ;;
+      --repo) repo="${2:-}"; repo_set=true; shift 2 ;;
+      --no-repo) no_repo=true; shift ;;
+      --no-push) NO_PUSH=true; shift ;;
+      -h|--help) usage; return 0 ;;
+      *) die "unknown option for handoff: $1" ;;
+    esac
+  done
+  require_backup_repo
+
+  local staging
+  staging="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$staging'" EXIT
+  if [ -n "$file" ]; then
+    [ -f "$file" ] || die "no such file: $file"
+    cp "$file" "$staging/body.md"
+  elif [ ! -t 0 ]; then
+    cat > "$staging/body.md"
+  else
+    die "pipe the note in, or pass --file. Run 'aisync template' for the parts to fill in."
+  fi
+
+  detect_project
+  [ "$repo_set" = true ] && { PROJECT_REPO="$repo"; PROJECT_BRANCH=""; }
+  [ "$no_repo" = true ] && { PROJECT_REPO=""; PROJECT_BRANCH=""; }
+
+  mkdir -p "$staging/note"
+  local staged
+  staged="$(python3 "$HELPER" new --dir "$staging/note" --body-file "$staging/body.md" \
+    --title "$title" --source "$from" --machine "$(hostname -s 2>/dev/null || hostname)" \
+    --repo "$PROJECT_REPO" --branch "$PROJECT_BRANCH")"
+
+  # Scan before the note enters the repo, so a secret never reaches history.
+  if [ "$(config_value secret_scan true)" != false ]; then
+    scan_for_secrets "$staging/note" >&2 ||
+      die "hand-off not saved: the secret check above did not pass. Remove the secret (or install gitleaks) and try again."
+  fi
+
+  [ ! -L "$HANDOFF_DIR" ] || die "linked hand-off directory"
+  mkdir -p "$HANDOFF_DIR"
+  local dest
+  dest="$HANDOFF_DIR/$(basename "$staged")"
+  (set -C; cat "$staged" > "$dest") || die "cannot create hand-off without overwriting"
+  local rel
+  rel="handoffs/$(basename "$dest")"
+  commit_paths "handoff(${from:-unknown}): $(basename "$dest" .md)" "$rel"
+  push_now
+  echo "Saved hand-off $rel"
+  echo "Resume it in any tool with: aisync resume"
+}
+
+cmd_resume() {
+  local by="${AISYNC_TOOL:-}" id="" all=false peek=false pull=true repo_set=false repo=""
+  NO_PUSH=false
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --by) by="${2:-}"; shift 2 ;;
+      --id) id="${2:-}"; shift 2 ;;
+      --all) all=true; shift ;;
+      --peek) peek=true; shift ;;
+      --repo) repo="${2:-}"; repo_set=true; shift 2 ;;
+      --no-pull) pull=false; shift ;;
+      --no-push) NO_PUSH=true; shift ;;
+      -h|--help) usage; return 0 ;;
+      *) die "unknown option for resume: $1" ;;
+    esac
+  done
+  require_backup_repo
+  [ "$pull" = true ] && pull_latest
+  detect_project
+  [ "$repo_set" = true ] && PROJECT_REPO="$repo"
+
+  local -a scope=(--dir "$HANDOFF_DIR" --repo "$PROJECT_REPO")
+  [ "$all" = true ] && scope+=(--all)
+  local path
+  if ! path="$(python3 "$HELPER" pick "${scope[@]}" --id "$id")"; then
+    if [ -n "$id" ]; then
+      echo "No open hand-off with id $id."
+    else
+      echo "No open hand-offs${PROJECT_REPO:+ for $PROJECT_REPO}. Try: aisync resume --all"
+    fi
+    return 1
+  fi
+  python3 "$HELPER" show --file "$path"
+  [ "$peek" = true ] && return 0
+  if [ "$(config_value secret_scan true)" != false ]; then
+    local review
+    review="$(mktemp -d)"
+    printf '%s\n' "$by" > "$review/pickup.txt"
+    if ! scan_for_secrets "$review" >&2; then
+      rm -rf "$review"
+      die "pickup failed secret check"
+    fi
+    rm -rf "$review"
+  fi
+  python3 "$HELPER" mark --file "$path" --by "$by"
+  commit_paths "resume(${by:-unknown}): $(basename "$path" .md)" "handoffs/$(basename "$path")"
+  push_now
+}
+
+cmd_list() {
+  local all=false repo_set=false repo=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --all) all=true; shift ;;
+      --repo) repo="${2:-}"; repo_set=true; shift 2 ;;
+      -h|--help) usage; return 0 ;;
+      *) die "unknown option for handoffs: $1" ;;
+    esac
+  done
+  detect_project
+  [ "$repo_set" = true ] && PROJECT_REPO="$repo"
+  local -a scope=(--dir "$HANDOFF_DIR" --repo "$PROJECT_REPO")
+  [ "$all" = true ] && scope+=(--all)
+  python3 "$HELPER" list "${scope[@]}"
+}
+
+# For a SessionStart hook (Claude Code, Codex, Gemini CLI). Reads only local
+# notes so it stays fast, prints nothing when none is open, and never fails a
+# session start. --json wraps the line as hookSpecificOutput.additionalContext.
+cmd_hook() {
+  local event="${1:-}" json=false
+  shift || true
+  [ "$event" = "session-start" ] || die "unknown hook: ${event:-none}. Supported: session-start"
+  [ "${1:-}" = "--json" ] && json=true
+  # Hooks send JSON on stdin; this hook doesn't need it.
+  [ -t 0 ] || cat >/dev/null 2>&1 || true
+  detect_project
+  local line
+  line="$(python3 "$HELPER" hint --dir "$HANDOFF_DIR" --repo "$PROJECT_REPO" 2>/dev/null || true)"
+  [ -n "$line" ] || return 0
+  if [ "$json" = true ]; then
+    python3 -c '
+import json, sys
+print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": sys.argv[1]}}))
+' "$line"
+  else
+    echo "$line"
+  fi
+}
+
+main() {
+  local cmd="${1:-}"
+  shift || true
+  case "$cmd" in
+    template) cmd_template ;;
+    handoff) cmd_handoff "$@" ;;
+    resume) cmd_resume "$@" ;;
+    handoffs|list) cmd_list "$@" ;;
+    hook) cmd_hook "$@" || true ;;
+    -h|--help|help|"") usage ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"

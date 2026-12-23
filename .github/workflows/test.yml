@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: ShellCheck
-        run: shellcheck setup.sh sync.sh uninstall.sh lib/*.sh tests/*.sh scripts/*.sh
+        run: shellcheck aisync setup.sh sync.sh uninstall.sh memory.sh lib/*.sh tests/*.sh scripts/*.sh
 
   test:
     name: Tests (${{ matrix.os }})
@@ -44,8 +44,12 @@ jobs:
       - name: Run test suite
         run: bash tests/run.sh
 
+      - name: Run hand-off tests
+        run: bash tests/handoff.sh
+
   coverage:
     name: Coverage
+    # kcov ships in Ubuntu 22.04's archive; newer images may not carry it.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
