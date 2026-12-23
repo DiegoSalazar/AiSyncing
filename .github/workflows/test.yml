@@ -1,29 +1,107 @@
-name: Tests
+name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
+    name: ShellCheck
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: ShellCheck
-        run: shellcheck setup.sh sync.sh uninstall.sh tests/run.sh scripts/generate-readme.sh scripts/test-restore.sh
+        run: shellcheck setup.sh sync.sh uninstall.sh lib/*.sh tests/*.sh scripts/*.sh
 
   test:
-    runs-on: ubuntu-latest
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS is the real target (LaunchAgent, notifications); Linux keeps
+        # the core sync logic portable.
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Configure git
         run: |
           git config --global user.name "CI"
-          git config --global user.email "ci@test.com"
+          git config --global user.email "ci@example.com"
           git config --global init.defaultBranch main
 
-      - name: Run tests
+      - name: Run test suite
         run: bash tests/run.sh
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kcov
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq kcov
+
+      - name: Configure git
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+          git config --global init.defaultBranch main
+
+      - name: Run tests under kcov
+        run: |
+          kcov \
+            --include-path="$GITHUB_WORKSPACE" \
+            --exclude-path="$GITHUB_WORKSPACE/tests" \
+            "$GITHUB_WORKSPACE/coverage" \
+            tests/run.sh
+
+      - name: Coverage summary
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import pathlib, shutil
+          from xml.etree import ElementTree
+          root = pathlib.Path("coverage")
+          reports = sorted(root.rglob("cobertura.xml"))
+          if not reports:
+              raise SystemExit("kcov produced no Cobertura report")
+          report = next((p for p in reports if p.parent.name == "kcov-merged"), reports[0])
+          coverage = ElementTree.parse(report).getroot()
+          files = coverage.findall(".//class")
+          if not files:
+              raise SystemExit("No instrumented source files")
+          print("## Shell line coverage")
+          print("| Script | Lines hit | Lines measured |")
+          print("|---|---:|---:|")
+          for item in files:
+              lines = item.findall("./lines/line")
+              hits = sum(int(line.get("hits", "0")) > 0 for line in lines)
+              print(f"| {item.get('filename')} | {hits} | {len(lines)} |")
+          shutil.copyfile(report, "coverage/summary.xml")
+          EOF
+          cat "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          files: coverage/summary.xml
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+
+      - name: Keep the HTML report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 14

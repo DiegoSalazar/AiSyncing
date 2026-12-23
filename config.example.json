@@ -4,6 +4,7 @@
   "git_user_name": "Your Name",
   "git_email": "you@example.com",
   "schedule_hour": 15,
+  "secret_scan": true,
   "sources": {
     "claude": {
       "enabled": true,
@@ -29,7 +30,9 @@
         "AGENTS.override.md",
         "config.toml",
         "*.config.toml",
-        "memories/**"
+        "memories/**",
+        "memories_v2/*.md",
+        "memories_v2/extensions/**"
       ]
     },
     "gemini": {
@@ -49,6 +52,16 @@
         "rules/**",
         "mcp.json",
         "permissions.json"
+      ]
+    },
+    "lmstudio": {
+      "enabled": false,
+      "source_dir": "~/.lmstudio",
+      "include": [
+        "apps/bionic/settings.json",
+        "apps/bionic/projects/*/project.json",
+        "apps/bionic/.internal/skills/**",
+        "config-presets/**"
       ]
     }
   }
