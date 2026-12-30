@@ -18,6 +18,56 @@ Daily, versioned, private backups of the memories, instructions, skills, agents 
 
 ---
 
+## Connect your agents (preview)
+
+Run these from a trusted checkout in a permanent location. The bridge is optional and independent of the daily backup installer. It uses Python 3.9+, Bash, Git and gitleaks. Leave the checkout in place while clients use it.
+
+```bash
+bash aisync discover
+bash aisync setup --dry-run
+bash aisync setup hermes openclaw     # or omit names for all detected clients
+bash aisync doctor hermes openclaw
+bash aisync pair                      # phone walkthrough for both gateways
+```
+
+Close clients before applying changes. Review the selection, confirm once, then reopen each client and allow the tools if prompted. Use Bash or the existing aisync symlink. For automation, pass explicit names and --yes. The installer configures existing clients. It does not install models, authenticate accounts or start gateways.
+
+| Client name | Default user configuration | Registration |
+|---|---|---|
+| claude | ~/.claude.json | JSON merge for Claude Code |
+| codex | ~/.codex/config.toml | codex mcp add |
+| gemini | ~/.gemini/settings.json | JSON merge for Gemini CLI |
+| cursor | ~/.cursor/mcp.json | JSON merge |
+| lmstudio | ~/.lmstudio/mcp.json | JSON merge |
+| hermes | ~/.hermes/config.yaml | hermes mcp add |
+| openclaw | ~/.openclaw/openclaw.json | openclaw mcp add |
+
+Discovery uses files, CLI names and macOS app locations. An old directory can match. Only use default user profiles. Native CLI versions need stdio MCP support and the CLI must be on PATH. JSON files must be strict JSON. For another stdio MCP client, use your absolute Python 3 executable with the absolute path to lib/bridge.py and a short ASCII letters-only client label as the two arguments.
+
+### Try a handoff
+
+1. Ask OpenClaw to use the aisyncing **suggest** tool to propose “My test color is violet.”
+2. Run `bash aisync shared list`. Read the pending note, then run `bash aisync shared approve ID` with its ID.
+3. Ask Hermes to use the aisyncing **search** tool for “violet”. Verify that the tool actually ran. Retire the test with `bash aisync shared retire ID`.
+
+All connected clients share the same approved notes in ~/.aisyncing/shared on this host. Search matches substrings and returns up to 20 rows. The bridge neither imports native histories nor exposes your existing backup memories. It has no network listener. This separate store is outside daily backups. Tool calls are explicit, with no automatic prompt injection. Install gitleaks on the clients' PATH to enable suggestions. Review notes for sensitive data and untrusted instructions. A client with shell access under your account can independently access your files.
+
+### Pair a phone
+
+Start on the phone with [Hermes Mobile](https://hermesagent.com/docs/user-guide/mobile) or [OpenClaw for iOS](https://docs.openclaw.ai/ios). Keep the gateway host awake. The phone uses the host's tools through the official app. No AiSyncing app is required.
+
+- **Hermes**. Run `bash aisync pair hermes` on the host for the authenticated HTTPS connection steps.
+- **OpenClaw**. Run `bash aisync pair openclaw --qr` in a private terminal on the gateway host. Scan the native pairing code in the app. Keep it out of logs and screenshots. Approve only the expected device.
+- Repeat the violet search from your phone. No public port or tunnel is opened by AiSyncing.
+
+### Maintenance and rollback
+
+Run `bash aisync status` to inspect registrations. Doctor checks the local handshake, search, scanner availability and saved config state. It cannot confirm that each app authorized the tools. Repeat setup after installing another client. Use `bash aisync repair cursor` if the file reverted to its exact original state.
+
+Each client has an independent snapshot in ~/.aisyncing/CLIENT.json. The folder is private (0700), and snapshots are owner-only (0600). **Snapshots may include credentials and are not encrypted.** Keep the directory out of shared folders and source control. The before field holds base64 of the original file or null for a missing file.
+
+Use `bash aisync uninstall hermes openclaw` to undo selected registrations or omit names to undo all managed registrations. Do this before moving the checkout. Unchanged configs are restored byte for byte. For JSON clients, unrelated later edits are retained if the managed entry still matches. Other conflicting changes stop restoration for that client. Inspect the snapshot and remove only the aisyncing entry manually in that case. Successful removals delete their snapshots. Shared notes, native CLI side effects and daily backup scheduling are separate.
+
 ## Offline sync prototype
 
 The [TypeScript core](core/README.md) demonstrates an offline edit conflict, explicit resolution, a fresh-device restore and a scoped handoff. Run `npm ci --ignore-scripts` and `npm run demo` inside `core/` with Node 24. The demo uses synthetic data. It does not change the daily backup or install any agents.
