@@ -36,3 +36,5 @@ db.edit({ key, source, expected: [initial.hash], value: 'pnpm test' });
 A snapshot is plaintext and includes history, even after deletion. Digests detect corruption. Anyone who can rewrite the data can recompute them. Never send real credentials or production backups through this prototype. Use authenticated transports and independently encrypted storage before connecting live devices. No desktop files are touched by the demo.
 
 Read [the architecture and acceptance tests](ARCHITECTURE.md) for the product boundaries and [the engineering standard](ENGINEERING.md) for the quality gate.
+
+See [the local model provider preview](LOCAL_MODELS.md) for optional inference and manual verification.
