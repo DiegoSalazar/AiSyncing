@@ -7,6 +7,9 @@
 #   aisync resume [options]          pull, show the newest open note, mark it picked up
 #   aisync handoffs [--all]          list open notes
 #   aisync hook session-start        one line of context for a session-start hook
+#   aisync handoff setup|remove|app-text
+#                                    teach Claude Code, Codex and chat apps to use
+#                                    a Notion hand-offs database (needs Node)
 #
 # Notes live in handoffs/ in the private backup repo, next to data/.
 set -euo pipefail
@@ -29,6 +32,9 @@ Usage:
   aisync resume [--by TOOL] [--id ID] [--all] [--peek] [--repo NAME] [--no-pull] [--no-push]
   aisync handoffs [--all] [--repo NAME]
   aisync hook session-start [--json]
+  aisync handoff setup --database LINK --skill LINK [--dry-run] [--yes]
+  aisync handoff remove [--dry-run] [--yes]
+  aisync handoff app-text --database LINK
 
 handoff reads the note from --file or from stdin. Fill in the parts from
 'aisync template'. --from names the tool writing it (claude-code, codex,
@@ -138,7 +144,22 @@ cmd_template() {
   python3 "$HELPER" template
 }
 
+# Notion hand-offs: the TypeScript in core/ has no runtime packages, so Node
+# runs it straight from the clone.
+cmd_notion() {
+  command -v node >/dev/null 2>&1 ||
+    die "'handoff $1' needs Node 22.18 or later. Install it with: brew install node"
+  node -e '
+const [major, minor] = process.versions.node.split(".").map(Number);
+process.exit(major >= 24 || (major === 22 && minor >= 18) ? 0 : 1);
+' || die "'handoff $1' needs Node 22.18 or later; this is $(node --version)."
+  node "$SCRIPT_DIR/core/src/setup/cli.ts" "$@"
+}
+
 cmd_handoff() {
+  case "${1:-}" in
+    setup|remove|app-text) cmd_notion "$@"; return ;;
+  esac
   local from="${AISYNC_TOOL:-}" title="" file="" repo_set=false repo="" no_repo=false
   NO_PUSH=false
   while [ $# -gt 0 ]; do

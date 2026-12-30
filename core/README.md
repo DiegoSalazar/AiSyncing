@@ -1,6 +1,6 @@
 # AiSyncing Core
 
-A TypeScript prototype for continuing an agent task on another device, reviewing competing edits and recovering a project from a saved snapshot. Runs offline with synthetic data. The existing CLI is independent of this package.
+A TypeScript prototype for continuing an agent task on another device, reviewing competing edits and recovering a project from a saved snapshot. Runs offline with synthetic data. Apart from hand-off setup, the existing CLI is independent of this package.
 
 ## Try it
 
@@ -13,6 +13,10 @@ npm run demo
 ```
 
 Two laptops start with the same memory. One changes the project to pnpm while the other chooses Bun. Both edits survive. A human resolves them and a replacement device imports the full history and previews a Claude Code handoff. A client project rejects the personal snapshot.
+
+## Hand-off setup
+
+`src/setup/` is the one part the CLI uses today: `aisync handoff setup`, `remove` and `app-text`. It edits real instruction files, with a preview and a backup, and imports no packages so it runs without `npm ci`. See [the plan](../docs/superpowers/plans/2026-12-29-handoff-setup.md).
 
 ## What's implemented
 

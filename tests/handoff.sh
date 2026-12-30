@@ -244,6 +244,40 @@ OUT="$(cd "$PROJ" && AISYNCING_REPO_DIR="$WS" "$WORK_DIR/bin/aisync" template)"
 assert_contains "symlinked aisync finds its helpers" "## Goal" "$OUT"
 echo ""
 
+echo "--- Notion hand-off setup ---"
+FAKE_HOME="$WORK_DIR/home"
+LINK="https://app.notion.com/p/0123456789abcdef0123456789abcdef"
+mkdir -p "$FAKE_HOME/.claude" "$FAKE_HOME/.codex"
+echo "# Mine" > "$FAKE_HOME/.claude/CLAUDE.md"
+# Runs through the symlink, from a project, with only the fake home in reach.
+notion_aisync() {
+  (cd "$PROJ" && env -u CLAUDE_CONFIG_DIR -u CODEX_HOME HOME="$FAKE_HOME" \
+    "$WORK_DIR/bin/aisync" handoff "$@" 2>&1 </dev/null)
+}
+STATUS=0
+OUT="$(notion_aisync setup --database "$LINK" --skill "$LINK")" || STATUS=$?
+assert_eq "setup without an answer fails" "1" "$STATUS"
+assert_eq "setup without an answer changes nothing" "# Mine" "$(cat "$FAKE_HOME/.claude/CLAUDE.md")"
+notion_aisync setup --database "$LINK" --skill "$LINK" --yes >/dev/null
+assert_contains "setup keeps the user's text" "# Mine" "$(cat "$FAKE_HOME/.claude/CLAUDE.md")"
+assert_contains "setup reaches Claude Code" "$LINK" "$(cat "$FAKE_HOME/.claude/CLAUDE.md")"
+assert_contains "setup reaches Codex" "$LINK" "$(cat "$FAKE_HOME/.codex/AGENTS.md")"
+assert_eq "second setup changes nothing" "Everything is up to date." \
+  "$(notion_aisync setup --database "$LINK" --skill "$LINK" --yes)"
+notion_aisync remove --yes >/dev/null
+assert_eq "remove restores the file" "# Mine" "$(cat "$FAKE_HOME/.claude/CLAUDE.md")"
+assert_contains "app text carries the link" "$LINK" "$(notion_aisync app-text --database "$LINK")"
+mkdir -p "$WORK_DIR/old-node"
+cat > "$WORK_DIR/old-node/node" <<'STUB'
+#!/bin/sh
+[ "$1" = --version ] && echo v20.1.0 && exit 0
+exit 1
+STUB
+chmod +x "$WORK_DIR/old-node/node"
+assert_contains "an old Node is explained" "needs Node 22.18 or later; this is v20.1.0" \
+  "$(PATH="$WORK_DIR/old-node:$PATH" notion_aisync setup || true)"
+echo ""
+
 echo "==========================="
 TOTAL=$((PASS + FAIL))
 echo "Tests: $TOTAL | Pass: $PASS | Fail: $FAIL"

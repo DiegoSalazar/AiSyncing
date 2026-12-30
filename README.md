@@ -195,7 +195,22 @@ Claude Code, in `~/.claude/settings.json`:
 
 Codex uses the same shape in `~/.codex/hooks.json` (trust it with `/hooks` the first time), and Gemini CLI in `~/.gemini/settings.json` with `"command": "aisync hook session-start --json"`.
 
-Not yet: chat apps (ChatGPT, Gemini, Claude) reach hand-offs through an MCP connector in a later step, and session-end hooks that capture a note automatically are still to come.
+### Hand-offs with chat apps, through Notion
+
+ChatGPT and Claude on your phone can't run `aisync`, but they can reach Notion. If you have a Notion database for hand-offs and a page of save and resume instructions, setup teaches your tools to use them:
+
+```bash
+aisync handoff setup --database <link> --skill <link>   # preview, then ask
+aisync handoff app-text --database <link> | pbcopy      # for ChatGPT and Claude settings
+aisync handoff remove                                   # take it out again
+```
+
+- **What it changes:** one marked block in your global `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (or `AGENTS.override.md` if you use one). Your own text is never touched, and a copy of each file goes to `~/.config/aisync/backups/` first. `--dry-run` only shows the block.
+- **Chat apps:** nothing can write to their settings for you. Add the app text to Custom Instructions in ChatGPT, or Instructions for Claude, next to what's already there.
+- **You need:** Node 22.18 or later, and Notion connected in each tool. In Claude Code: `claude mcp add --scope user --transport http notion https://mcp.notion.com/mcp`, then `/mcp` to sign in. In Codex: add `[mcp_servers.notion]` with `url = "https://mcp.notion.com/mcp"` to `~/.codex/config.toml`, then `codex mcp login notion`.
+- **Two stores for now:** these notes live in Notion. The ones from `aisync handoff` live in your backup repo, and neither shows up in the other yet.
+
+Saving from ChatGPT on an iPhone hasn't been confirmed yet. Creating the Notion database for you, and session-end hooks that capture a note automatically are still to come.
 
 ## Configuration
 
