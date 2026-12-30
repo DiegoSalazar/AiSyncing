@@ -38,3 +38,5 @@ A snapshot is plaintext and includes history, even after deletion. Digests detec
 Read [the architecture and acceptance tests](ARCHITECTURE.md) for the product boundaries and [the engineering standard](ENGINEERING.md) for the quality gate.
 
 See [the local model provider preview](LOCAL_MODELS.md) for optional inference and manual verification.
+
+See [OpenRouter cloud provider preview](OPENROUTER.md) for explicit cloud inference policy.
