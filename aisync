@@ -24,6 +24,9 @@ source "$SCRIPT_DIR/lib/safety.sh"
 usage() {
   cat <<'EOF'
 Usage:
+  aisync discover | setup [agent ...] [--yes | --dry-run]
+  aisync status | doctor | repair [agent ...] | uninstall [agent ...]
+  aisync pair [openclaw|hermes] | shared [list|approve ID|retire ID]
   aisync template
   aisync handoff [--from TOOL] [--title TITLE] [--file NOTE.md] [--repo NAME | --no-repo] [--no-push]
   aisync resume [--by TOOL] [--id ID] [--all] [--peek] [--repo NAME] [--no-pull] [--no-push]
@@ -291,6 +294,8 @@ main() {
   local cmd="${1:-}"
   shift || true
   case "$cmd" in
+    discover|setup|connect|status|doctor|repair|uninstall|pair|shared)
+      exec python3 -B "$SCRIPT_DIR/lib/onboard.py" "$cmd" "$@" ;;
     template) cmd_template ;;
     handoff) cmd_handoff "$@" ;;
     resume) cmd_resume "$@" ;;

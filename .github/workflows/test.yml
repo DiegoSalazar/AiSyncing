@@ -44,6 +44,9 @@ jobs:
       - name: Run test suite
         run: bash tests/run.sh
 
+      - name: Test onboarding and local MCP bridge
+        run: python3 tests/onboard.py -v
+
       - name: Run hand-off tests
         run: bash tests/handoff.sh
 
