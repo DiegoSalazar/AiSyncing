@@ -1,4 +1,4 @@
-name: CI
+name: CLI CI
 
 on:
   push:
@@ -17,14 +17,44 @@ concurrency:
 jobs:
   lint:
     name: ShellCheck
+    if: github.event.repository.private == false
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install pinned ShellCheck
+        run: python -m pip install shellcheck-py==0.12.0.1
       - name: ShellCheck
         run: shellcheck aisync setup.sh sync.sh uninstall.sh memory.sh lib/*.sh tests/*.sh scripts/*.sh
 
+  python-static:
+    name: Python static analysis
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install pinned Ruff
+        run: python -m pip install ruff==0.17.8
+      - name: Syntax and bytecode compilation
+        run: python -m compileall -q lib scripts tests
+      - name: Lint and undefined-name analysis
+        run: ruff check --select E9,F lib scripts tests
+
   test:
     name: Tests (${{ matrix.os }})
+    if: github.event.repository.private == false
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -33,7 +63,17 @@ jobs:
         os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install rsync on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rsync
+
+      - name: Type-check macOS notification helper
+        if: runner.os == 'macOS'
+        run: swiftc -typecheck notifier.swift -framework Cocoa -framework UserNotifications
 
       - name: Configure git
         run: |
@@ -49,13 +89,17 @@ jobs:
 
   coverage:
     name: Coverage
+    if: github.event.repository.private == false
+    timeout-minutes: 20
     # kcov ships in Ubuntu 22.04's archive; newer images may not carry it.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Install kcov
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq kcov
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq kcov rsync
 
       - name: Configure git
         run: |
@@ -63,20 +107,28 @@ jobs:
           git config --global user.email "ci@example.com"
           git config --global init.defaultBranch main
 
-      - name: Run tests under kcov
+      - name: Run both CLI suites under kcov
         run: |
+          mkdir -p coverage
           kcov \
             --include-path="$GITHUB_WORKSPACE" \
             --exclude-path="$GITHUB_WORKSPACE/tests" \
-            "$GITHUB_WORKSPACE/coverage" \
+            "$GITHUB_WORKSPACE/coverage/sync" \
             tests/run.sh
+          kcov \
+            --include-path="$GITHUB_WORKSPACE" \
+            --exclude-path="$GITHUB_WORKSPACE/tests" \
+            "$GITHUB_WORKSPACE/coverage/handoff" \
+            tests/handoff.sh
+          kcov --merge "$GITHUB_WORKSPACE/coverage/merged" \
+            "$GITHUB_WORKSPACE/coverage/sync" "$GITHUB_WORKSPACE/coverage/handoff"
 
       - name: Coverage summary
         run: |
           python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
           import pathlib, shutil
           from xml.etree import ElementTree
-          root = pathlib.Path("coverage")
+          root = pathlib.Path("coverage/merged")
           reports = sorted(root.rglob("cobertura.xml"))
           if not reports:
               raise SystemExit("kcov produced no Cobertura report")
@@ -85,27 +137,67 @@ jobs:
           files = coverage.findall(".//class")
           if not files:
               raise SystemExit("No instrumented source files")
-          print("## Shell line coverage")
+          print("## Legacy CLI line coverage (kcov)")
           print("| Script | Lines hit | Lines measured |")
           print("|---|---:|---:|")
+          covered = measured = 0
           for item in files:
               lines = item.findall("./lines/line")
               hits = sum(int(line.get("hits", "0")) > 0 for line in lines)
+              covered += hits
+              measured += len(lines)
               print(f"| {item.get('filename')} | {hits} | {len(lines)} |")
+          if not measured:
+              raise SystemExit("No instrumented lines")
+          print(f"| **Total** | **{covered}** | **{measured}** |")
+          print(f"\nAggregate measured line coverage: {covered / measured:.1%}.")
           shutil.copyfile(report, "coverage/summary.xml")
           EOF
           cat "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload to Codecov
-        uses: codecov/codecov-action@v5
-        with:
-          files: coverage/summary.xml
-          token: ${{ secrets.CODECOV_TOKEN }}
-          fail_ci_if_error: false
-
-      - name: Keep the HTML report
-        uses: actions/upload-artifact@v4
+      - name: Keep the HTML and XML report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coverage-report
           path: coverage/
+          if-no-files-found: error
           retention-days: 14
+
+  publish-coverage:
+    name: Publish cli coverage (upstream)
+    # Forks keep their test results and artifacts without receiving an OIDC token.
+    if: >-
+      github.repository == 'DiegoSalazar/AiSyncing' &&
+      github.event.repository.private == false &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    needs: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Download generated coverage report
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: coverage-report
+          path: coverage
+      - name: Upload cli coverage with GitHub OIDC
+        id: publish
+        continue-on-error: true
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
+        with:
+          files: coverage/summary.xml
+          flags: cli
+          use_oidc: true
+          disable_search: true
+          fail_ci_if_error: true
+      - name: Report publishing failure
+        if: steps.publish.outcome == 'failure'
+        run: |
+          echo "::warning::Codecov publishing failed; test coverage remains available in the workflow artifact."
+          echo "Codecov publishing failed. Check repository onboarding and OIDC authorization. Coverage artifact is preserved." >> "$GITHUB_STEP_SUMMARY"

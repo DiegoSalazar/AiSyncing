@@ -19,10 +19,10 @@ assert_eq() {
   if [ "$2" = "$3" ]; then pass "$1"; else fail "$1"; echo "  Expected: $2"; echo "  Actual:   $3"; fi
 }
 assert_contains() {
-  if printf '%s' "$3" | grep -qF -- "$2"; then pass "$1"; else fail "$1"; echo "  Expected to contain: $2"; fi
+  if grep -qF -- "$2" <<< "$3"; then pass "$1"; else fail "$1"; echo "  Expected to contain: $2"; fi
 }
 assert_not_contains() {
-  if printf '%s' "$3" | grep -qF -- "$2"; then fail "$1"; echo "  Should not contain: $2"; else pass "$1"; fi
+  if grep -qF -- "$2" <<< "$3"; then fail "$1"; echo "  Should not contain: $2"; else pass "$1"; fi
 }
 
 WORK_DIR=$(mktemp -d)
