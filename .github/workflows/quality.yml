@@ -1,18 +1,27 @@
-name: Quality
+name: Core Quality
+
 on:
   pull_request:
   merge_group:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: core-quality-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
+    # Keep the established required check name.
     name: quality
+    # Installed backups can carry this workflow into a private repository.
+    if: github.event.repository.private == false
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: core
@@ -24,7 +33,49 @@ jobs:
         with:
           node-version-file: core/.nvmrc
           package-manager-cache: false
-      - run: npm ci --ignore-scripts
-      - run: npm run check
-      - run: npm run demo
-      - run: npm audit --audit-level=high
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+      - name: Formatting
+        run: npm run format:check
+      - name: Static type analysis
+        run: npm run typecheck
+      - name: Type-aware lint
+        run: npm run lint
+      - name: Test and enforce coverage
+        run: npm run test:coverage
+      - name: Coverage summary
+        run: |
+          node --input-type=module <<'JS' >> "$GITHUB_STEP_SUMMARY"
+          import { readFileSync } from 'node:fs';
+          const { total } = JSON.parse(readFileSync('coverage/coverage-summary.json', 'utf8'));
+          console.log('## TypeScript core coverage');
+          console.log('| Metric | Covered | Measured | Coverage |');
+          console.log('| --- | ---: | ---: | ---: |');
+          for (const key of ['lines', 'branches', 'functions', 'statements']) {
+            const item = total[key];
+            console.log(`| ${key} | ${item.covered} | ${item.total} | ${item.pct}% |`);
+          }
+          console.log('\nPer-file thresholds: 100% for each metric.');
+          JS
+      - name: Build
+        run: npm run build
+      - name: Offline smoke test
+        run: npm run demo
+      - name: Dependency audit
+        run: npm audit --audit-level=high
+      - name: Keep core coverage report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: core-coverage-report
+          path: core/coverage/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload core coverage to Codecov
+        if: github.repository == 'DiegoSalazar/AiSyncing'
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: core/coverage/lcov.info
+          flags: core
+          disable_search: true
+          fail_ci_if_error: false

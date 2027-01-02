@@ -78,7 +78,7 @@
 
   <!-- Tagline -->
   <text x="124" y="86" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#6B7280" font-weight="400" letter-spacing="0.3">
-    backup your AI memories while you're not thinking about it
+    portable memory and context for AI agents
   </text>
 
   <!-- Accent bar under tagline -->

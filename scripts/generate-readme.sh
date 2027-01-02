@@ -68,7 +68,7 @@ if [ -d "$PROJECTS_DIR" ]; then
 
     row="| $proj_name | [memory]($rel_memory) | $extras |"
 
-    if echo "$encoded_name" | grep -qE "\-code(\-|$)"; then
+    if grep -qE -- "-code(-|$)" <<< "$encoded_name"; then
       work_rows="${work_rows:+$work_rows
 }$row"
       work_count=$((work_count + 1))
