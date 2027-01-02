@@ -316,6 +316,8 @@ Use `--local` for a memory that must stay on this device. These records live und
 
 This is the first slice of the M3 merge rules. Importing each tool's own memory files, finding near-duplicates and contradictions, and writing memories back into each tool come next.
 
+See [agent plugins and connectors](plugins/README.md) to build installable native/portable packages or generate a hosted MCP connector for an existing authenticated endpoint.
+
 ## Notifications
 
 Each sync shows a native macOS banner, and clicking it opens your backup's commit history. The helper is a small Swift app (`notifier.swift`) that setup compiles into `AiSyncing.app`. It runs in the background with no Dock icon. The first time, macOS asks whether to allow notifications from "AI Syncing". If the app isn't built, AiSyncing falls back to `osascript` banners, which can't be clicked.

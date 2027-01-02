@@ -28,6 +28,7 @@ memory_py() {
 
 # Honors "secret_scan": false in config.json, like sync.sh does.
 secret_scan_enabled() {
+  [ "${AISYNCING_REQUIRE_SECRET_SCAN:-}" != 1 ] || { echo true; return; }
   local config="$REPO_DIR/config.json"
   [ -f "$config" ] || { echo true; return; }
   python3 -c "

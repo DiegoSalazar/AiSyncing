@@ -25,7 +25,9 @@ def private(folder):
 def memory(*args):
     private(STATE)
     private(STORE)
-    env = dict(os.environ, AISYNCING_REPO_DIR=str(STORE))
+    env = dict(os.environ, AISYNCING_REPO_DIR=str(STORE), AISYNCING_REQUIRE_SECRET_SCAN="1")
+    for credential in ("AISYNCING_MCP_READ_TOKEN", "AISYNCING_MCP_SUGGEST_TOKEN"):
+        env.pop(credential, None)
     with (STATE / "memory.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         return subprocess.run(["/bin/bash", str(SCRIPT), *args], cwd=STORE, env=env,
@@ -57,44 +59,57 @@ def tool(agent, params):
                 "Memory operation failed. Check local permissions and gitleaks."}]}
 
 
+def dispatch(agent, req, allow_suggest=True):
+    """Shared JSON-RPC dispatcher for stdio and private HTTP transports."""
+    ident = None
+    try:
+        if not isinstance(req, dict) or req.get("jsonrpc") != "2.0":
+            raise ValueError
+        if "id" not in req:
+            return None
+        ident = req["id"]
+        method = req.get("method")
+        params = req.get("params", {})
+        if not isinstance(params, dict):
+            raise ValueError
+        if method == "initialize":
+            version = params.get("protocolVersion")
+            result = {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
+                      "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "aisyncing", "version": "0.1.0"}}
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": [
+                {"name": name, "description": desc, "inputSchema": {"type": "object",
+                 "properties": {key: {"type": "string", "minLength": 1, "maxLength": 500}},
+                 "required": [key], "additionalProperties": False},
+                 "annotations": {"readOnlyHint": name == "search", "destructiveHint": False,
+                                 "openWorldHint": False}}
+                for name, (key, desc) in TOOLS.items() if name != "suggest" or allow_suggest]}
+        elif method == "tools/call":
+            if params.get("name") == "suggest" and not allow_suggest:
+                result = {"isError": True, "content": [{"type": "text", "text": "Read-only access."}]}
+            else:
+                result = tool(agent, params)
+        else:
+            raise KeyError
+        reply = {"result": result}
+    except (TypeError, ValueError, KeyError) as exc:
+        code = -32601 if isinstance(exc, KeyError) else -32602
+        reply = {"error": {"code": code, "message": "Invalid MCP request"}}
+    return dict(reply, jsonrpc="2.0", id=ident)
+
+
 def serve(agent):
     for line in sys.stdin.buffer:
-        ident = None
         try:
-            req = json.loads(line)
-            if not isinstance(req, dict) or req.get("jsonrpc") != "2.0":
-                raise ValueError
-            if "id" not in req:
-                continue
-            ident = req["id"]
-            method = req.get("method")
-            params = req.get("params", {})
-            if not isinstance(params, dict):
-                raise ValueError
-            if method == "initialize":
-                version = params.get("protocolVersion")
-                result = {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
-                          "capabilities": {"tools": {}},
-                          "serverInfo": {"name": "aisyncing", "version": "0.1.0"}}
-            elif method == "ping":
-                result = {}
-            elif method == "tools/list":
-                result = {"tools": [
-                    {"name": name, "description": desc, "inputSchema": {"type": "object",
-                     "properties": {key: {"type": "string", "minLength": 1, "maxLength": 500}},
-                     "required": [key], "additionalProperties": False}}
-                    for name, (key, desc) in TOOLS.items()]}
-            elif method == "tools/call":
-                result = tool(agent, params)
-            else:
-                raise KeyError
-            reply = {"result": result}
-        except (TypeError, ValueError, KeyError) as exc:
-            code = -32601 if isinstance(exc, KeyError) else -32602
-            if isinstance(exc, json.JSONDecodeError):
-                code = -32700
-            reply = {"error": {"code": code, "message": "Invalid MCP request"}}
-        print(json.dumps(dict(reply, jsonrpc="2.0", id=ident)), flush=True)
+            reply = dispatch(agent, json.loads(line))
+        except (UnicodeError, json.JSONDecodeError):
+            reply = {"jsonrpc": "2.0", "id": None,
+                     "error": {"code": -32700, "message": "Invalid MCP request"}}
+        if reply is not None:
+            print(json.dumps(reply), flush=True)
 
 
 if __name__ == "__main__":
