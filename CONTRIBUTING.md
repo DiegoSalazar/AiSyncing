@@ -66,6 +66,8 @@ gate.
   unsupported compatibility.
 - CI publishes coverage summaries and artifacts even if optional Codecov
   delivery is unavailable. The public upstream repository alone uploads
-  coverage to Codecov; private backup repositories must not send reports.
+  coverage to Codecov using GitHub OIDC in isolated publishing jobs. Forks
+  keep their reports without credentials; private backup repositories must
+  not send reports. Codecov repository onboarding may be required.
 
 For security vulnerabilities, follow [SECURITY.md](SECURITY.md).
