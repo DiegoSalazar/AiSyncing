@@ -47,8 +47,32 @@ jobs:
       - name: Test onboarding and local MCP bridge
         run: python3 tests/onboard.py -v
 
+      - name: Test plugin packages and private MCP transport
+        run: python3 tests/plugin_packages.py -v
+
       - name: Run hand-off tests
         run: bash tests/handoff.sh
+
+      - name: Build review packages
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          set -euo pipefail
+          mkdir -p plugin-artifacts
+          for target in portable claude codex cursor gemini hermes openclaw copilot grokbuild antigravity vscode kiro nanoclaw openhands devin commandcode; do
+            mkdir -p "plugin-artifacts/$target"
+            bash aisync plugin "$target" --output "plugin-artifacts/$target/aisyncing"
+          done
+          bash aisync plugin claude --marketplace --output plugin-artifacts/claude-marketplace
+          bash aisync plugin codex --marketplace --output plugin-artifacts/codex-marketplace
+
+      - name: Upload review packages
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: aisyncing-plugin-review-packages
+          path: plugin-artifacts/
+          include-hidden-files: true
+
 
   coverage:
     name: Coverage
